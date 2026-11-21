@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Provider;
 
 use Psr\Container\ContainerInterface;
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{DeferredRegistrationInfoDTO, HookDebugDispatcher, LiveRegistrationInfoDTO, LiveUnregistrationInfoDTO};
 use WPLokerBJM\Core\Container\Support\WPHooks\Exceptions\NonNullableSelfParameterException;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registrations\InstanceHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Plan\CallablePlanFactory;
 use WPLokerBJM\Core\Container\Support\WPHooks\Resolution\ArgumentResolver;
@@ -37,12 +39,14 @@ class WPHookPlanProvider
     private readonly ConditionEvaluator $conditions;
     private readonly HookDebugDispatcher $debug;
 
-    public function __construct(ContainerInterface $container)
-    {
-        $this->planFactory = new CallablePlanFactory();
+    public function __construct(
+        ContainerInterface $container,
+        private readonly HookLoggerInterface $logger = new NullHookLogger(),
+    ) {
+        $this->planFactory = new CallablePlanFactory($this->logger);
         $this->resolver = new ArgumentResolver($container);
-        $this->conditions = new ConditionEvaluator($this->resolver);
-        $this->debug = new HookDebugDispatcher($container, $this->resolver);
+        $this->conditions = new ConditionEvaluator($this->resolver, $this->logger);
+        $this->debug = new HookDebugDispatcher($container, $this->resolver, $this->logger);
     }
 
     /**
@@ -55,11 +59,12 @@ class WPHookPlanProvider
      */
     public function assertNullableSelfClosures(InstanceHookMetadata $metadata, object $instance): void
     {
-        $ownerLabel = $instance instanceof ModuleClassHookMetadata
-            ? $instance->parentClassString . '->' . $instance->parentProperty
+        $ownerLabel = $instance instanceof ModuleHookMetadata
+            ? $instance->outerClassString . '->' . $instance->identifier
             : $instance::class;
 
-        $label = $ownerLabel . '->' . $metadata->targetName . ' on ' . $metadata->hook;
+        $hookLabel = $metadata->hook instanceof \Closure ? '(closure)' : $metadata->hook;
+        $label = $ownerLabel . '->' . $metadata->targetName . ' on ' . $hookLabel;
 
         foreach (get_object_vars($metadata) as $propertyName => $closure) {
             if (!$closure instanceof \Closure) {
@@ -80,6 +85,18 @@ class WPHookPlanProvider
     public function buildCallablePlan(?\Closure $callable): array
     {
         return $this->planFactory->buildCallablePlan($callable);
+    }
+
+    /**
+     * Fork an attribute closure template into a registration-owned closure.
+     *
+     * The fork owns an isolated static-variable table copied from the template
+     * at call time. Registration code must use forks for attribute closures so
+     * sibling instances of the same class do not share their condition state.
+     */
+    public function forkClosure(\Closure $template, ?string $targetClass = null): \Closure
+    {
+        return $this->resolver->forkTemplate($template, $targetClass);
     }
 
     /**

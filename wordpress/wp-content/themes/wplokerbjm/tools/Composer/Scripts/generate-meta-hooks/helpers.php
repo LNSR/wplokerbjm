@@ -12,7 +12,6 @@ use Psl\Shell;
 use Psl\Shell\Exception\FailedExecutionException;
 use Psl\Str;
 use Psl\Vec;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksInstanceRegistry;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -221,12 +220,12 @@ function renderMetadataSection(array $actions, array $filters, array $tags = [])
             0,
             ["argumentsSet('{$listHooksFilter}')"],
         ],
-        'Action hooks for #[Action] attribute for deferUntilHookExecute' => [
+        'Action hooks for #[Action] attribute for deferRegisterUntilHook' => [
             '\\WPLokerBJM\\Core\\Container\\Attributes\\Action::__construct()',
             6,
             ["argumentsSet('{$listHooksAction}')", "argumentsSet('{$listHooksFilter}')"],
         ],
-        'Filter hooks for #[Filter] attribute for deferUntilHookExecute' => [
+        'Filter hooks for #[Filter] attribute for deferRegisterUntilHook' => [
             '\\WPLokerBJM\\Core\\Container\\Attributes\\Filter::__construct()',
             6,
             ["argumentsSet('{$listHooksAction}')", "argumentsSet('{$listHooksFilter}')"],
@@ -266,15 +265,20 @@ function renderMetadataSection(array $actions, array $filters, array $tags = [])
             0,
             ["argumentsSet('{$listHooksAction}')", "argumentsSet('{$listHooksFilter}')"],
         ],
-        'List Filter to register for runtime instance' => [
-            '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::registerFilter()',
-            0,
-            ["argumentsSet('{$listHooksFilter}')"],
+        'List hooks (deferred) to activate for runtime instance' => [
+            '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::activateDeferredByHookInLiveInstance()',
+            1,
+            ["argumentsSet('{$listHooksAction}')", "argumentsSet('{$listHooksFilter}')"],
         ],
-        'List Action hooks to register for runtime instance' => [
-            '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::registerAction()',
-            0,
-            ["argumentsSet('{$listHooksAction}')"],
+        'List hooks (deferred) to unregister for runtime instance' => [
+            '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::unregisterDeferredByHookInLiveInstance()',
+            1,
+            ["argumentsSet('{$listHooksAction}')", "argumentsSet('{$listHooksFilter}')"],
+        ],
+        'List hooks to unregister for runtime instance' => [
+            '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::unregisterByHookInLiveInstance()',
+            1,
+            ["argumentsSet('{$listHooksAction}')", "argumentsSet('{$listHooksFilter}')"],
         ],
         'List hooks to unregister' => [
             '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksContainerRegistry::unregisterByHook()',
@@ -285,11 +289,6 @@ function renderMetadataSection(array $actions, array $filters, array $tags = [])
             '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksContainerRegistry::unregisterDeferredByHook()',
             0,
             ["argumentsSet('{$listHooksAction}')", "argumentsSet('{$listHooksFilter}')"],
-        ],
-        'WPHooksInstanceRegistry automatic unregister hooks' => [
-            '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::registerHooksOn()',
-            1,
-            ["argumentsSet('{$listHooksAction}')"],
         ],
     ];
 
@@ -318,18 +317,33 @@ function renderMetadataSection(array $actions, array $filters, array $tags = [])
                 ["argumentsSet('{$listHooksTags}')"],
             ],
             'Hook tags (deferred) to activate' => [
-                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\WPHooksContainerRegistry::activateDeferredByTags()',
+                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksContainerRegistry::activateDeferredByTags()',
                 0,
                 ["argumentsSet('{$listHooksTags}')"],
             ],
             'Hook tags to unregister' => [
-                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\WPHooksContainerRegistry::unregisterByTags()',
+                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksContainerRegistry::unregisterByTags()',
                 0,
                 ["argumentsSet('{$listHooksTags}')"],
             ],
             'Hook tags (deferred) to unregister' => [
-                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\WPHooksContainerRegistry::unregisterDeferredByTags()',
+                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksContainerRegistry::unregisterDeferredByTags()',
                 0,
+                ["argumentsSet('{$listHooksTags}')"],
+            ],
+            'Hook tags (deferred) to activate for runtime instance' => [
+                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::activateDeferredByTagsInLiveInstance()',
+                1,
+                ["argumentsSet('{$listHooksTags}')"],
+            ],
+            'Hook tags to unregister for runtime instance' => [
+                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::unregisterByTagsInLiveInstance()',
+                1,
+                ["argumentsSet('{$listHooksTags}')"],
+            ],
+            'Hook tags (deferred) to unregister for runtime instance' => [
+                '\\WPLokerBJM\\Core\\Container\\Support\\WPHooks\\Registry\\WPHooksInstanceRegistry::unregisterDeferredByTagsInLiveInstance()',
+                1,
                 ["argumentsSet('{$listHooksTags}')"],
             ],
         ];

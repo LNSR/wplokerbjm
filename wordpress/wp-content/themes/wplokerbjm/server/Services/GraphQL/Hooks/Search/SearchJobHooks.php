@@ -34,11 +34,11 @@ use WPLokerBJM\Transport\GraphQL\Registration\Job\JobRegistrationTypes;
  *
  * Used by: DynamicSearch Graphql endpoint, and any WP_Query with 's' parameter
  * on 'lowongan' post type.
+ * Triggered indirectly by:
  * @see JobsDataResolver::resolveSearchJobs
  */
 final class SearchJobHooks
 {
-
     /**
      * @param \wpdb|null $wpdb
      */
@@ -50,17 +50,11 @@ final class SearchJobHooks
     /**
      * @see InstrumentSchema::wrap_fields
      * @see Tracing::init
+     * Should match execution stack during @see JobsDataResolver::resolveSearchJobs
      */
-    #[Action(
-        'graphql_before_resolve_field',
-        10,
-        4,
-        tag: ['graphql'],
-        deferRegister: true,
-        executeIf: static function (ResolveInfo $info): bool {
-            return $info->fieldName === JobRegistrationTypes::TYPE_SEARCH_JOBS;
-        }
-    )]
+    #[Action('graphql_before_resolve_field', 10, 4, tag: ['graphql'], deferRegister: true, executeIf: static function (ResolveInfo $info) {
+        return $info->fieldName === JobRegistrationTypes::TYPE_SEARCH_JOBS;
+    })]
     protected function boot(
         mixed $source,
         array $args,
@@ -68,15 +62,16 @@ final class SearchJobHooks
         ResolveInfo $info,
     ) {
         \do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, [$this, __FUNCTION__]);
-        \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, __CLASS__);
+        \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
     }
 
     /**
+     * @see JobQuery::searchJobsArgs() its query 's' filled by query 'cari'
      * @param string        $search   The current search SQL fragment (may be empty).
      * @param \WP_Query     $wp_query The WP_Query object being executed.
      * @return string Modified search SQL fragment.
      */
-    #[Filter('posts_search', acceptedArgs: 2, deferRegister: true)]
+    #[Filter('posts_search', 11, 2, deferRegister: true, once: true)]
     public function filterPostsSearch(string $search, \WP_Query $wp_query): string
     {
         return JobQuery::buildPostsSearchSql(

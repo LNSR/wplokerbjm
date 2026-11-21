@@ -578,6 +578,31 @@ final class WPHookPlanProviderTest extends WplokerbjmTestCase
         ));
     }
 
+    public function testForkClosureIsolatesStaticStateFromTemplateAndSiblings(): void
+    {
+        $template = static function (): int {
+            static $calls = 0;
+            return ++$calls;
+        };
+
+        $first = $this->provider->forkClosure($template, PlanProviderScope::class);
+        $second = $this->provider->forkClosure($template, PlanProviderScope::class);
+
+        self::assertNotSame($template, $first);
+        self::assertNotSame($first, $second);
+
+        self::assertSame(1, $first());
+        self::assertSame(2, $first());
+        self::assertSame(1, $second());
+        self::assertSame(2, $second());
+
+        self::assertSame(
+            0,
+            (new \ReflectionFunction($template))->getStaticVariables()['calls'] ?? null,
+            'Forking must leave the template closure untouched.',
+        );
+    }
+
     public function testExecuteIfInjectsSelfTypedTargetInstance(): void
     {
         $host = new class {
@@ -596,6 +621,110 @@ final class WPHookPlanProviderTest extends WplokerbjmTestCase
             'self_gate',
             $host,
         ));
+    }
+
+    public function testNamedSelfPlanUsesOwnerInsteadOfTransientContainerService(): void
+    {
+        $constructed = 0;
+        $this->planContainer->set(PlanProviderScope::class, static function () use (&$constructed): PlanProviderScope {
+            $constructed++;
+            return new PlanProviderScope();
+        });
+
+        $owner = new PlanProviderScope();
+        $captured = null;
+        $closure = \Closure::bind(
+            static function (self $self) use (&$captured): bool {
+                $captured = $self;
+                return true;
+            },
+            null,
+            PlanProviderScope::class,
+        );
+
+        self::assertTrue($this->provider->evaluateExecuteIf(
+            $closure,
+            $this->provider->buildCallablePlan($closure),
+            'named_self_owner',
+            $owner,
+        ));
+        self::assertSame($owner, $captured);
+        self::assertSame(0, $constructed, 'transient container service must not replace the owner');
+    }
+
+    public function testNamedSelfReflectionFallbackUsesOwnerInsteadOfTransientContainerService(): void
+    {
+        $constructed = 0;
+        $this->planContainer->set(PlanProviderScope::class, static function () use (&$constructed): PlanProviderScope {
+            $constructed++;
+            return new PlanProviderScope();
+        });
+
+        $owner = new PlanProviderScope();
+        $captured = null;
+        $closure = \Closure::bind(
+            static function (self $self) use (&$captured): bool {
+                $captured = $self;
+                return true;
+            },
+            null,
+            PlanProviderScope::class,
+        );
+
+        self::assertTrue($this->provider->evaluateExecuteIf($closure, [], 'named_self_fallback', $owner));
+        self::assertSame($owner, $captured);
+        self::assertSame(0, $constructed, 'transient container service must not replace the owner');
+    }
+
+    public function testNullableSelfWithoutOwnerResolvesToNullInsteadOfTransientService(): void
+    {
+        $constructed = 0;
+        $this->planContainer->set(PlanProviderScope::class, static function () use (&$constructed): PlanProviderScope {
+            $constructed++;
+            return new PlanProviderScope();
+        });
+
+        $captured = 'sentinel';
+        $closure = \Closure::bind(
+            static function (?self $self) use (&$captured): bool {
+                $captured = $self;
+                return $self === null;
+            },
+            null,
+            PlanProviderScope::class,
+        );
+
+        self::assertTrue($this->provider->evaluateExecuteIf(
+            $closure,
+            $this->provider->buildCallablePlan($closure),
+            'nullable_self_without_owner',
+            null,
+        ));
+        self::assertNull($captured);
+        self::assertSame(0, $constructed, 'nullable self must not construct a replacement service');
+    }
+
+    public function testNullableSelfReflectionFallbackWithoutOwnerResolvesToNull(): void
+    {
+        $constructed = 0;
+        $this->planContainer->set(PlanProviderScope::class, static function () use (&$constructed): PlanProviderScope {
+            $constructed++;
+            return new PlanProviderScope();
+        });
+
+        $captured = 'sentinel';
+        $closure = \Closure::bind(
+            static function (?self $self) use (&$captured): bool {
+                $captured = $self;
+                return $self === null;
+            },
+            null,
+            PlanProviderScope::class,
+        );
+
+        self::assertTrue($this->provider->evaluateExecuteIf($closure, [], 'nullable_self_fallback_without_owner', null));
+        self::assertNull($captured);
+        self::assertSame(0, $constructed, 'nullable self must not construct a replacement service');
     }
 
     public function testExecuteIfBindsTargetScopeForPrivateStaticAccess(): void

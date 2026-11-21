@@ -3,7 +3,7 @@
 namespace WPLokerBJM\Core\Wordpress\Plugins;
 
 use WPLokerBJM\Core\Container\Attributes\{Action, Filter, Inject};
-use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleClassHookMetadata;
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{DeferredRegistrationInfoDTO, LiveRegistrationInfoDTO, LiveUnregistrationInfoDTO};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksInstanceRegistry;
@@ -72,7 +72,7 @@ interface PluginConfigInterface
 /* ==========================================================================
    PLUGIN MANAGEMENT
    ========================================================================== */
-class PluginManager
+class PluginsManager
 {
     public const array MUST_HAVE_PLUGINS = [
         PluginList::LiteSpeed->value,
@@ -98,21 +98,26 @@ class PluginManager
 
     #[Action(
         'mu_plugin_loaded',
-        executeIf: static function (WPLokerBJMBootstrap $bootstrap, string $pluginPath): bool {
-            return $pluginPath === $bootstrap->nameMUpluginFile;
+        executeIf: static function (WPLokerBJMBootstrap $bootstrap, string $pluginPath, WPHooksContainerRegistry $registry): bool {
+            $result = $pluginPath === $bootstrap->nameMUpluginFile;
+            try {
+                return $result;
+            } finally {
+                if ($result) {
+                    $registry->unregisterByCallable([__CLASS__, 'boot']);
+                }
+            }
         },
     )]
     private function boot(string $pluginPath): void
     {
-        do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, [$this, __FUNCTION__]);
-
-        $activeCount = $this->unregisterInactivePluginHooks();
+        $activeCount = self::unregisterInactivePluginHooks();
         if ($activeCount === 0) {
             do_action(WPHooksContainerRegistry::UNREGISTER_BY_NAMESPACE, __NAMESPACE__ . '\\ThirdParty');
             do_action(WPHooksContainerRegistry::UNREGISTER_DEFERRED_BY_NAMESPACE, __NAMESPACE__ . '\\ThirdParty');
             return;
         }
-        do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, self::class);
+        do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
         do_action(WPHooksInstanceRegistry::REGISTER_HOOKS, $this->pluginEnvironmentCheck);
     }
 
@@ -121,7 +126,7 @@ class PluginManager
      * whose underlying WordPress plugins are inactive.
      * @return int number of active plugins
      */
-    private function unregisterInactivePluginHooks(): int
+    private static function unregisterInactivePluginHooks(): int
     {
         $activeCount = 0;
         foreach (self::THIRD_PARTY_INTEGRATIONS as $integrationClass) {
@@ -136,30 +141,48 @@ class PluginManager
         }
         return $activeCount;
     }
+
     /**
      * Remove the "Deactivate" action link for required plugins.
      */
     #[Filter(
         'plugin_action_links',
-        4,
+        11,
         2,
-        deferRegister: true,
-        once: true,
+        deferRegisterUntilHook: 'load-plugins.php',
+        registerIf: static function (): bool {
+            global $pagenow;
+            /**
+             * fail at @see self::boot() mu-plugin loaded, retried at load-plugins.php
+             */
+            return \is_admin() && ($pagenow === 'plugins.php' ?? false);
+        },
+        executeIf: static function (string $pluginFile, array $actions, WPHooksContainerRegistry $registry): bool {
+            /** @var array<static::MUST_HAVE_PLUGINS, bool> $plugins */
+            static $plugins = (static fn() => \array_fill_keys(\array_values(static::MUST_HAVE_PLUGINS), false))();
+            $match = \in_array($pluginFile, static::MUST_HAVE_PLUGINS, true);
+
+            try {
+                if ($match) $plugins[$pluginFile] = $match;
+                return $match && isset($actions['deactivate']);
+            } finally {
+                if (!\in_array(false, $plugins, true)) {
+                    $registry->unregisterByCallable([__CLASS__, 'lockPluginActionLinks']);
+                }
+            }
+        }
     )]
     public function lockPluginActionLinks(array $actions, string $pluginFile): array
     {
-        if (in_array($pluginFile, self::MUST_HAVE_PLUGINS) && isset($actions['deactivate'])) {
-            unset($actions['deactivate']);
-
-            $actions['required'] = '<span style="color: red; font-weight: bold;">Must Have Dependency</span>';
-        }
-
+        unset($actions['deactivate']);
+        $actions['required'] = '<span style="color: red; font-weight: bold;">Must Have Dependency</span>';
         return $actions;
     }
 
+
     #region 3rd party choice hooks
-    #[Filter('option_active_plugins', once: true, deferRegister: true, registerIf: static function () {
-        return (!\is_admin() && (empty($_SERVER['REQUEST_URI'])));
+    #[Filter('option_active_plugins', 0, once: true, deferRegister: true, registerIf: static function () {
+        return !\is_admin() && (empty($_SERVER['REQUEST_URI']));
     })]
     public function disableWpGraphqlPlugin(array $plugins): array
     {
@@ -183,6 +206,7 @@ class PluginManager
 
     #[Filter(
         'option_active_plugins',
+        0,
         once: true,
         deferRegister: true,
         registerIf: static function (WPCookieUtils $cookieUtils): bool {
@@ -206,7 +230,7 @@ class PluginManager
         return $plugins;
     }
 
-    #[Filter('option_active_plugins', once: true, deferRegister: true, registerIf: static function (): bool {
+    #[Filter('option_active_plugins', 0, once: true, deferRegister: true, registerIf: static function (): bool {
         return !\is_admin();
     })]
     public function disablePluginOnNonAdminDashboard(array $plugins): array
@@ -224,7 +248,7 @@ class PluginManager
         return $plugins;
     }
 
-    #[Filter('option_active_plugins', once: true, deferRegister: true, registerIf: static function (): bool {
+    #[Filter('option_active_plugins', 0, once: true, deferRegister: true, registerIf: static function (): bool {
         if (\is_admin() || \wp_doing_cron() || \wp_doing_ajax() || SharedUtils::isWPCLI()) return false;
         return true;
     })]
@@ -244,9 +268,9 @@ class PluginManager
      * activation hooks steps
      * @var class@anonymous::class
      */
-    private ?ModuleClassHookMetadata $pluginEnvironmentCheck {
+    private ?ModuleHookMetadata $pluginEnvironmentCheck {
         get {
-            return $this->pluginEnvironmentCheck ??= new class(__CLASS__, __PROPERTY__) extends ModuleClassHookMetadata {
+            return $this->pluginEnvironmentCheck ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
                 /**
                  * Temporarily disable specific plugins if in development environment.
                  */
@@ -281,7 +305,7 @@ class PluginManager
                  */
                 #[Filter(
                     'option_active_plugins',
-                    1,
+                    0,
                     once: true,
                     registerIf: static function (): bool {
                         return !SharedUtils::isDevelopment();
@@ -289,7 +313,7 @@ class PluginManager
                 )]
                 public function forceActivePlugin(array $plugins): array
                 {
-                    foreach (PluginManager::MUST_HAVE_PLUGINS as $plugin) {
+                    foreach (PluginsManager::MUST_HAVE_PLUGINS as $plugin) {
                         if (!in_array($plugin, $plugins)) {
                             array_push($plugins, $plugin);
                         }
