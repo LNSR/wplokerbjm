@@ -25,10 +25,11 @@ final class Litespeed implements PluginConfigInterface
         return PluginList::LiteSpeed->isActive();
     }
 
-    #[Action('plugins_loaded', once: true)]
+    #[Action('litespeed_init', once: true)]
     public function boot(): void
     {
         \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_TAGS, ['litespeed']);
+        \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
     }
 
     /**
@@ -37,7 +38,7 @@ final class Litespeed implements PluginConfigInterface
      * * Useful when deploying new code to ensure no stale cached code is used.
      * @return void
      */
-    #[Action('litespeed_purged_all', once: true)]
+    #[Action('litespeed_purged_all', once: true, deferRegister: true)]
     public function clearObjectCache(): void
     {
         Cache::flushGroup(CacheKey::OBJECT_CACHE_PREFIX);
@@ -63,7 +64,7 @@ final class Litespeed implements PluginConfigInterface
     /**
      * Override LiteSpeed's mobile detection to use TinyWP Mobile Detect's enhanced wp_is_mobile().
      */
-    #[Filter('litespeed_is_mobile', once: true)]
+    #[Filter('litespeed_is_mobile', once: true, deferRegister: true)]
     public function isMobile(): bool
     {
         return wp_is_mobile();
@@ -86,7 +87,7 @@ final class Litespeed implements PluginConfigInterface
             $path = $file->getRealPath();
             if (str_contains($path, 'robotloader')) continue;
 
-            Logger::info('Deleting item: ', $path);
+            SharedUtils::isDevelopment() && Logger::info('Deleting item: ', $path);
 
             $file->isDir() && !$file->isLink() ? @rmdir($path) : @unlink($path);
         }

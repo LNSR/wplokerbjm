@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Invoker;
 
 use Psr\Container\ContainerInterface;
-use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleClassHookMetadata;
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{
     HookDebugEmitter,
     HookDebugIdentity,
@@ -22,8 +22,8 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\Target\{
     RuntimePropertyTarget,
 };
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use WPLokerBJM\Core\Container\Support\WPHooks\Trait\HookInvokerTrait;
-use WPLokerBJM\Shared\Log\Logger;
 use WPLokerBJM\Shared\Utilities\SharedUtils;
 
 /**
@@ -31,19 +31,18 @@ use WPLokerBJM\Shared\Utilities\SharedUtils;
  * registration type. The only axis that varies is the {@see InvocationTarget}
  * strategy (container/runtime × method/property).
  */
-final class HookInvoker
+class HookInvoker
 {
     use HookInvokerTrait;
 
-    public function __construct(
-        private readonly HookInvokerConfig $config,
-        private readonly InvocationTarget $target,
+    protected function __construct(
+        protected readonly HookInvokerConfig $config,
+        protected readonly InvocationTarget $target,
+        public readonly ?HookLoggerInterface $logger = null
     ) {
         $this->label = $config->label;
-        $this->type = $config->type;
-        $this->once = $config->once;
 
-        $this->removal = new HookRemovalController($config->label);
+        $this->removal = new HookRemovalController($config->label, $this->logger);
         $this->debugEmitter = new HookDebugEmitter(
             new HookDebugIdentity(
                 label: $config->label,
@@ -61,17 +60,24 @@ final class HookInvoker
             $config->probes(),
             $config->planProvider,
             $target->ownerRef(),
+            $config->logger,
         );
         $this->argumentBag = new HookArgumentBag($config->hookArgNames, $config->type);
+        if (self::$shutdownFunctionRegistered) return;
+        register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
     }
 
     public function __invoke(mixed ...$args): mixed
     {
         $startedAt = \hrtime(true);
-        $this->emitLiveDebug(LiveDebugPhase::Dispatching, registered: true);
-
         try {
-            $this->dispatching = true;
+            $this->dispatchDepth++;
+            $this->emitLiveDebug(LiveDebugPhase::Dispatching, registered: match ($this->config->type) {
+                'action' => \has_action($this->config->hookName, $this, $this->config->priority),
+                'filter' => \has_filter($this->config->hookName, $this, $this->config->priority),
+                default => throw new \LogicException('Unknown hook type: ' . $this->config->type),
+            });
 
             $instance = $this->target->isLifetimeScoped() ? $this->target->resolveOwner() : null;
             if ($this->target->isLifetimeScoped() && $instance === null) {
@@ -80,7 +86,7 @@ final class HookInvoker
                 return $this->filterPassthrough($args);
             }
 
-            if ($this->once) {
+            if ($this->config->once) {
                 if ($this->consumed) {
                     $this->emitLiveOutcome(LiveDebugPhase::Skipped, 'skipped', $startedAt, owner: $instance);
                     return $this->filterPassthrough($args);
@@ -100,7 +106,7 @@ final class HookInvoker
                         $this->variadicHookArgName(),
                     );
                 } catch (\Throwable $e) {
-                    Logger::error(
+                    $this->logger->error(
                         __METHOD__,
                         'executeIf gate declined for hook ' . $this->config->label . ' — handler skipped.',
                         [
@@ -115,7 +121,8 @@ final class HookInvoker
                 }
 
                 if (!$gatePassed) {
-                    Logger::info(__METHOD__, 'Skipping hook ' . $this->config->label . ' — executeIf gate returned false.');
+                    // 'all' hook too noisy to log
+                    SharedUtils::isDevelopment() && $this->config->hookName !== 'all' && $this->logger->info(__METHOD__, 'Skipping hook ' . $this->config->label . ' — executeIf gate returned false.');
                     $this->emitLiveOutcome(LiveDebugPhase::Skipped, 'skipped', $startedAt, error: new \RuntimeException('executeIf returned false'), owner: $instance);
                     return $this->filterPassthrough($args);
                 }
@@ -129,7 +136,8 @@ final class HookInvoker
 
             $result = $this->target->invoke($instance, $args);
 
-            SharedUtils::isDevelopment() && Logger::debug(
+            // 'all' hook too noisy to log
+            SharedUtils::isDevelopment() && $this->config->hookName !== 'all' && $this->logger->debug(
                 __METHOD__,
                 "Hook invoke {$this->config->label}" . ' executed successfully ' . ++$this->numberExecutions . ' times'
             );
@@ -137,7 +145,7 @@ final class HookInvoker
             $this->emitLiveOutcome(LiveDebugPhase::Completed, 'completed', $startedAt, result: $result, owner: $instance);
             return $result;
         } catch (\Throwable $e) {
-            Logger::error(__METHOD__, 'Error invoking hook ' . $this->config->label . ': ', [
+            $this->logger->error(__METHOD__, 'Error invoking hook ' . $this->config->label . ': ', [
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
                 'file' => $e->getFile(),
@@ -147,7 +155,7 @@ final class HookInvoker
             return $this->filterPassthrough($args);
         } finally {
             $this->consumeOnceAndClean();
-            $this->dispatching = false;
+            $this->dispatchDepth--;
         }
     }
 
@@ -218,6 +226,7 @@ final class HookInvoker
         array $debugLiveRegistrationParams = [],
         ?\Closure $debugLiveUnregistration = null,
         array $debugLiveUnregistrationParams = [],
+        HookLoggerInterface $logger = new NullHookLogger(),
     ): self {
         $label = $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $class . '->' . $method;
 
@@ -246,8 +255,10 @@ final class HookInvoker
                 debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $debugLiveUnregistrationParams,
                 planProvider: $planProvider,
+                logger: $logger,
             ),
             new ContainerMethodTarget($container, $class, $method, $visibility),
+            $logger
         );
     }
 
@@ -273,6 +284,7 @@ final class HookInvoker
         array $debugLiveRegistrationParams = [],
         ?\Closure $debugLiveUnregistration = null,
         array $debugLiveUnregistrationParams = [],
+        HookLoggerInterface $logger = new NullHookLogger(),
     ): self {
         $label = $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $class . '->' . $property;
 
@@ -301,8 +313,10 @@ final class HookInvoker
                 debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $debugLiveUnregistrationParams,
                 planProvider: $planProvider,
+                logger: $logger,
             ),
             new ContainerPropertyTarget($container, $class, $property, $visibility),
+            $logger
         );
     }
 
@@ -327,15 +341,16 @@ final class HookInvoker
         array $debugLiveRegistrationParams = [],
         ?\Closure $debugLiveUnregistration = null,
         array $debugLiveUnregistrationParams = [],
+        HookLoggerInterface $logger = new NullHookLogger(),
     ): self {
         $instance = $instanceRef->get();
         $objectId = \spl_object_id($instance);
 
-        $class = $instance instanceof ModuleClassHookMetadata ? $instance->parentClassString : $instance::class;
-        $member = $instance instanceof ModuleClassHookMetadata ? $instance->parentProperty . '->' . $method : $method;
+        $class = $instance instanceof ModuleHookMetadata ? $instance->outerClassString : $instance::class;
+        $member = $instance instanceof ModuleHookMetadata ? $instance->identifier . '->' . $method : $method;
 
-        $label = $instance instanceof ModuleClassHookMetadata
-            ? $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $instance->parentClassString . '#' . $objectId . '->' . $instance->parentProperty . '->' . $method
+        $label = $instance instanceof ModuleHookMetadata
+            ? $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $instance->outerClassString . '#' . $objectId . '->' . $instance->identifier . '->' . $method
             : $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $instance::class . '#' . $objectId . '->' . $method;
 
         return new self(
@@ -363,8 +378,10 @@ final class HookInvoker
                 debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $debugLiveUnregistrationParams,
                 planProvider: $hookPlanProvider,
+                logger: $logger,
             ),
             new RuntimeMethodTarget($instanceRef, $method, $visibility),
+            $logger
         );
     }
 
@@ -389,15 +406,16 @@ final class HookInvoker
         array $debugLiveRegistrationParams = [],
         ?\Closure $debugLiveUnregistration = null,
         array $debugLiveUnregistrationParams = [],
+        HookLoggerInterface $logger = new NullHookLogger(),
     ): self {
         $instance = $instanceRef->get();
         $objectId = \spl_object_id($instance);
 
-        $class = $instance instanceof ModuleClassHookMetadata ? $instance->parentClassString : $instance::class;
-        $member = $instance instanceof ModuleClassHookMetadata ? $instance->parentProperty . '->' . $property : $property;
+        $class = $instance instanceof ModuleHookMetadata ? $instance->outerClassString : $instance::class;
+        $member = $instance instanceof ModuleHookMetadata ? $instance->identifier . '->' . $property : $property;
 
-        $label = $instance instanceof ModuleClassHookMetadata
-            ? $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $instance->parentClassString . '#' . $objectId . '->' . $instance->parentProperty . '->' . $property
+        $label = $instance instanceof ModuleHookMetadata
+            ? $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $instance->outerClassString . '#' . $objectId . '->' . $instance->identifier . '->' . $property
             : $type . '::' . $hookName . '::' . (string) $priority . '::' . (string) $acceptedArgs . '::' . $instance::class . '#' . $objectId . '->' . $property;
 
         return new self(
@@ -425,8 +443,10 @@ final class HookInvoker
                 debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $debugLiveUnregistrationParams,
                 planProvider: $hookPlanProvider,
+                logger: $logger,
             ),
             new RuntimePropertyTarget($instanceRef, $property, $visibility),
+            $logger
         );
     }
 }

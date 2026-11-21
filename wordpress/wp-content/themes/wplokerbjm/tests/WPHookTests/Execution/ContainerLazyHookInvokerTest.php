@@ -33,7 +33,7 @@ class ContainerLazyHookInvokerTest extends WplokerbjmTestCase
         $builder->useAttributes(false);
         $this->container = $builder->build();
 
-        $this->registry = $this->createRegistry([], $this->container);
+        $this->registry = $this->createContainerRegistry([], $this->container);
 
         LazyHookService::reset();
         FilterService::reset();

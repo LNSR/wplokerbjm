@@ -45,7 +45,7 @@ class PropertyHookTest extends WplokerbjmTestCase
         $builder->useAttributes(false);
         $this->container = $builder->build();
         $resolverTarget = new ContainerRegistryHookTargetResolver();
-        $this->registry = $this->createRegistry([], $this->container);
+        $this->registry = $this->createContainerRegistry([], $this->container);
 
         // Reset fixture static state
         PropertyFilterService::reset();

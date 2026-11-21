@@ -5,12 +5,11 @@ namespace WPLokerBJM\Core\Wordpress\Plugins\ThirdParty;
 use WPLokerBJM\Core\Container\Attributes\Injectable;;
 
 use WPLokerBJM\Core\Wordpress\Plugins\PluginConfigInterface;
-use WPlokerBJM\Core\Container\Attributes\Filter;
 use WPLokerBJM\Core\Wordpress\Plugins\PluginList;
 use WPLokerBJM\Shared\Utilities\{SharedUtils};
 use RankMath\SEO_Analysis\SEO_Analyzer;
 use RankMath\OpenGraph\Image;
-use WPLokerBJM\Core\Container\Attributes\Action;
+use WPLokerBJM\Core\Container\Attributes\{Action, Filter};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
 
 /**
@@ -32,18 +31,8 @@ final class Rankmath implements PluginConfigInterface
 	#[Action('rank_math/loaded', once: true)]
 	private function boot(): void
 	{
-		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, self::class);
-	}
-
-	/**
-	 * Checks if the given URL is valid (not empty).
-	 * @param string $url The URL to check.
-	 * @return bool Returns true if the URL is valid, false otherwise.
-	 */
-	private static function checkUrl(string $url): bool
-	{
-		if (empty($url)) return false;
-		return true;
+		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_TAGS, ['rank_math']);
+		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
 	}
 
 	/**
@@ -82,12 +71,13 @@ final class Rankmath implements PluginConfigInterface
 	 */
 	#[Filter(
 		'rank_math/indexing_api/publish_url',
+		acceptedArgs: 3,
 		deferRegister: true,
-		executeIf: static function (string $url): bool {
-			return self::checkUrl($url);
+		executeIf: static function (?self $self, string $url): bool {
+			return $self?->checkUrl($url) ?? false;
 		}
 	)]
-	public function RewritePublishUrl(string $url, array|\WP_Post|null $post, string $provider)
+	public function RewritePublishUrl(string $url, array|\WP_Post|null $post, string $provider): string
 	{
 		$headless = SharedUtils::headlessDomainRedirect();
 		$parts = function_exists('wp_parse_url') ? wp_parse_url($url) : parse_url($url);
@@ -109,12 +99,13 @@ final class Rankmath implements PluginConfigInterface
 	 */
 	#[Filter(
 		'rank_math/indexing_api/delete_url',
+		acceptedArgs: 2,
 		deferRegister: true,
-		executeIf: static function (string $url): bool {
-			return self::checkUrl($url);
+		executeIf: static function (?self $self, string $url): bool {
+			return $self?->checkUrl($url) ?? false;
 		}
 	)]
-	public function RewriteDeleteUrl(string $url, array|\WP_Post|null $post)
+	public function RewriteDeleteUrl(string $url, array|\WP_Post|null $post): string
 	{
 		$headless = SharedUtils::headlessDomainRedirect();
 		$parts = function_exists('wp_parse_url') ? wp_parse_url($url) : parse_url($url);
@@ -135,14 +126,7 @@ final class Rankmath implements PluginConfigInterface
 		'seo_analysis/after_set_url',
 		deferRegister: true,
 		executeIf: static function (SEO_Analyzer $analyzer): bool {
-			if (empty($analyzer) || !property_exists($analyzer, 'analyse_url')) {
-				return false;
-			}
-
-			$original = $analyzer->analyse_url;
-			if (empty($original)) {
-				return false;
-			}
+			if (empty($analyzer->analyse_url)) return false;
 			return true;
 		}
 	)]
@@ -154,5 +138,17 @@ final class Rankmath implements PluginConfigInterface
 		$path = $parts['path'] ?? '/';
 		$query = isset($parts['query']) && $parts['query'] !== '' ? ('?' . $parts['query']) : '';
 		$analyzer->analyse_url = $headless . $path . $query;
+	}
+
+
+	/**
+	 * Checks if the given URL is valid (not empty).
+	 * @param string $url The URL to check.
+	 * @return bool Returns true if the URL is valid, false otherwise.
+	 */
+	private function checkUrl(string $url): bool
+	{
+		if (empty($url)) return false;
+		return true;
 	}
 }

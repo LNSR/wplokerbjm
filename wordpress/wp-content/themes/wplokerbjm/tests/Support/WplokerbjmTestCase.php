@@ -9,11 +9,22 @@ use \DI\Container;
 use Psr\Container\ContainerInterface;
 use WPLokerBJM\Core\Container\Support\WPHooks\Indexers\EntriesIndexer;
 use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\{ContainerRegistryDeferredHookManager,InstanceRegistryDeferredHookManager};
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{Resolver\InstanceRegistryRuntimeHookResolver, WPHooksContainerRegistry, WPHooksInstanceObjectCache, WPHooksInstanceRegistry};
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\{ContainerRegistryDeferredHookManager, InstanceRegistryDeferredHookManager};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Resolver\ContainerRegistryHookTargetResolver;
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
+use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
 
+/**
+ * @phpstan-type WPHookCallbackMeta array{
+ *     hook: string,
+ *     callable: callable,
+ *     priority: int,
+ *     acceptedArgs: int,
+ *     sentinel: object|null
+ * }
+ */
 abstract class WplokerbjmTestCase extends TestCase
 {
     private static $mockCache = [];
@@ -31,7 +42,7 @@ abstract class WplokerbjmTestCase extends TestCase
             if (!($this->queuedHooksCleaner instanceof \WeakReference)) return $this->queuedHooksCleaner ??= new QueuedHooksCleaner();
             if ($this->queuedHooksCleaner->get() === null) return $this->queuedHooksCleaner = new QueuedHooksCleaner();
             return $this->queuedHooksCleaner->get();
-        } 
+        }
         set => $value instanceof \WeakReference ? $value : \WeakReference::create($value);
     }
 
@@ -116,7 +127,7 @@ abstract class WplokerbjmTestCase extends TestCase
      * `add_action` or `add_filter` (both use the same engine), so no `type`
      * key is provided.
      *
-     * @return array<int,array<string,mixed>>
+     * @return array<int,WPHookCallbackMeta>
      */
     protected function registeredHooks(): array
     {
@@ -138,6 +149,7 @@ abstract class WplokerbjmTestCase extends TestCase
                         'callable' => $callback['function'],
                         'priority' => (int) $priority,
                         'acceptedArgs' => (int) ($callback['accepted_args'] ?? 1),
+                        'sentinel' => $callback['wphooks_entry_sentinel'] ?? null
                     ];
                 }
             }
@@ -149,12 +161,11 @@ abstract class WplokerbjmTestCase extends TestCase
     /**
      * Registered hooks minus the control-plane event bridges.
      *
-     * Both registries expose their selector APIs through raw WordPress events
-     * (booted by `initialize()` / first `registerHooksOn()`). Those listeners
+     * Both registries expose their selector APIs through raw WordPress events. Those listeners
      * are infrastructure, not application registrations, so assertions about
      * "nothing was registered" should use this view.
      *
-     * @return list<array{hook: string, callable: callable, priority: int, acceptedArgs: int}>
+     * @return list<WPHookCallbackMeta>
      */
     protected function registeredApplicationHooks(): array
     {
@@ -178,11 +189,7 @@ abstract class WplokerbjmTestCase extends TestCase
      *
      * @param string $type 'action' or 'filter' (ignored)
      * @param string $hook Hook name
-     * @return ?array{
-     *  hook: string,
-     *  callable: callable,
-     *  priority: int,
-     *  acceptedArgs: int,
+     * @return ?WPHookCallbackMeta
      * }
      */
     protected function findRegisteredHook(string $type, string $hook): ?array
@@ -198,6 +205,7 @@ abstract class WplokerbjmTestCase extends TestCase
                     'callable' => $callback['function'],
                     'priority' => (int) $priority,
                     'acceptedArgs' => (int) ($callback['accepted_args'] ?? 1),
+                    'sentinel' => $callback['wphooks_entry_sentinel'] ?? null
                 ];
             }
         }
@@ -208,12 +216,13 @@ abstract class WplokerbjmTestCase extends TestCase
     private ?\Closure $flushQueuedRemovals = null {
         get {
             return $this->flushQueuedRemovals ??= \Closure::bind(static function (QueuedHooksCleaner $cleaner) {
-                $queued = $cleaner->queuedRemovalEntry ?? [];
-                if ($queued === []) return;
+                $queued = \count($cleaner->scheduler::$queuedRemovalEntry);
+                if ($queued === 0) return;
 
-                foreach ($queued as $idx => $entry) {
-                    $cleaner->immediatelyScheduleRemove($entry);
+                foreach ($cleaner->scheduler::$queuedRemovalEntry as $idx => $entry) {
+                    $cleaner->scheduleCleanUpCallback($entry);
                 }
+                $cleaner->removeCleanerItsScheduler();
             }, null, $this->queuedHooksCleaner);
         }
     }
@@ -246,30 +255,62 @@ abstract class WplokerbjmTestCase extends TestCase
     }
 
     /**
+     * Scanner stub for tests that seed raw registrations directly.
+     *
+     * @param array<int, mixed> $registrations
+     */
+    protected function scannerReturning(array $registrations, ?WPHookPlanProvider $planProvider = null): WPHooksScanner
+    {
+        return new ArrayHookScanner(
+            $registrations,
+            $planProvider ?? new WPHookPlanProvider($this->container()),
+        );
+    }
+
+    /**
      * Central factory for building the container-backed hook registry.
      *
      * Holds the full collaborator wiring (plan provider, deferred-hook
      * manager, hook-target resolver) so new constructor parameters only
      * ever need to be added here — not at every test construction site.
      */
-    protected function createRegistry(array $registrations, ?ContainerInterface $container = null): WPHooksContainerRegistry
+    protected function createContainerRegistry(array $registrations, ?ContainerInterface $container = null, ?HookLoggerInterface $logger = null): WPHooksContainerRegistry
     {
         $container ??= $this->container();
-        $planProvider = new WPHookPlanProvider($container ?? $this->container());
+        $logger ??= $this->container()->get(HookLoggerInterface::class);
+        $planProvider = new WPHookPlanProvider($container ?? $this->container(), $logger);
         $resolver = new ContainerRegistryHookTargetResolver();
         $entriesIndexer = new EntriesIndexer();
-        $queuedHooksCleaner = new QueuedHooksCleaner();
+        $queuedHooksCleaner = new QueuedHooksCleaner($logger);
         $this->queuedHooksCleaner = \WeakReference::create($queuedHooksCleaner);
 
         $registry = new WPHooksContainerRegistry(
             $container,
-            $registrations,
+            $this->scannerReturning($registrations, $planProvider),
             $planProvider,
-            new ContainerRegistryDeferredHookManager($planProvider, $resolver, $entriesIndexer),
+            new ContainerRegistryDeferredHookManager($planProvider, $resolver, $entriesIndexer, $logger),
             $resolver,
             $queuedHooksCleaner,
-            $entriesIndexer
+            $entriesIndexer,
+            $logger
         );
         return $registry;
+    }
+
+    protected function createInstanceRegistry(?Container $container = null, ?HookLoggerInterface $logger = null): WPHooksInstanceRegistry
+    {
+        $container ??= $this->container();
+        $cleaner = new QueuedHooksCleaner();
+        $logger ??= new NullHookLogger();
+        $provider = new WPHookPlanProvider($container, $logger);
+        $this->queuedHooksCleaner = $cleaner;
+
+        return new WPHooksInstanceRegistry(
+            new InstanceRegistryDeferredHookManager($provider),
+            $provider,
+            $cleaner,
+            new InstanceRegistryRuntimeHookResolver(),
+            new WPHooksInstanceObjectCache(),
+        );
     }
 }

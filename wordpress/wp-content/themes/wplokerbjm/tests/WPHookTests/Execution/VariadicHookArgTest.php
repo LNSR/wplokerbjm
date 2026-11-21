@@ -6,7 +6,7 @@ namespace WPLokerBJM\Tests\WPHookTests\Execution;
 
 use DI\Container;
 use DI\ContainerBuilder;
-use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleClassHookMetadata;
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\{CallableHookParams, WPHookPlanProvider};
 use WPLokerBJM\Tests\Support\Fixtures\VariadicHookService;
 use WPLokerBJM\Tests\Support\WplokerbjmTestCase;
@@ -63,7 +63,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('variadic_all', 'alpha', 'beta', 'gamma', 'delta');
@@ -94,7 +94,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('variadic_tail', 'source1', 'beta', 'gamma', 'delta', 'eps');
@@ -125,7 +125,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('named_descriptor', 'go');
@@ -153,7 +153,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('legacy_names', 'go');

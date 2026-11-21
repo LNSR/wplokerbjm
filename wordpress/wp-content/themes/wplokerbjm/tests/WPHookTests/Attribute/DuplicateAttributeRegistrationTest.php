@@ -31,7 +31,7 @@ final class DuplicateAttributeRegistrationTest extends WplokerbjmTestCase
     {
         $service = $this->bindService();
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->registration(attributeIndex: 0, once: true),
             $this->registration(attributeIndex: 1),
             $this->registration(attributeIndex: 2, tags: ['init']),
@@ -54,7 +54,7 @@ final class DuplicateAttributeRegistrationTest extends WplokerbjmTestCase
     {
         $this->bindService();
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->registration(attributeIndex: 0, once: true),
             $this->registration(attributeIndex: 1),
             $this->registration(attributeIndex: 2, tags: ['init']),
@@ -72,7 +72,7 @@ final class DuplicateAttributeRegistrationTest extends WplokerbjmTestCase
     {
         $service = $this->bindService();
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->registration(deferred: true, attributeIndex: 0),
             $this->registration(deferred: true, attributeIndex: 1),
             $this->registration(deferred: true, attributeIndex: 2, tags: ['init']),
@@ -91,7 +91,7 @@ final class DuplicateAttributeRegistrationTest extends WplokerbjmTestCase
     public function testScannerAssignsDistinctAttributeIndexesToStackedAttributes(): void
     {
         $scanner = new WPHooksScanner(
-            [DuplicateAttributeService::class => static fn(): object => new DuplicateAttributeService()],
+            static fn () => [DuplicateAttributeService::class],
             new WPHookPlanProvider($this->container()),
             'WPLokerBJM\\Tests\\WPHookTests',
         );

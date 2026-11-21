@@ -63,7 +63,7 @@ class InheritedHookTest extends WplokerbjmTestCase
     public function testChildWithoutRedeclarationHasNoRegistration(): void
     {
         $scanner = new WPHooksScanner(
-            $this->robotLoader->getIndexedClasses(),
+            fn() => array_keys($this->robotLoader->getIndexedClasses()),
             $this->planProvider,
             'WPLokerBJM\Tests\Support\Fixtures',
             '',
@@ -88,7 +88,7 @@ class InheritedHookTest extends WplokerbjmTestCase
     public function testParentAndRedeclaringChildBothFire(): void
     {
         $scanner = new WPHooksScanner(
-            $this->robotLoader->getIndexedClasses(),
+            fn() => array_keys($this->robotLoader->getIndexedClasses()),
             $this->planProvider,
             'WPLokerBJM\Tests\Support\Fixtures',
             '',
@@ -98,7 +98,7 @@ class InheritedHookTest extends WplokerbjmTestCase
         // Only the three inheritance fixtures exist in the container — the
         // registry registers them and skips everything else.
         $targetResolver = new ContainerRegistryHookTargetResolver();
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('parent_hook', 'ping');

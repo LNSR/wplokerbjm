@@ -30,13 +30,16 @@ trait HookInvokerTrait
 {
     /** @var string pathway to callback for observability purpose */
     public readonly string $label;
-    /** @var 'action'|'filter' */
-    public readonly string $type;
-    public readonly bool $once;
     /** Current hook callback execution */
     public private(set) int $numberExecutions = 0;
-    public private(set) bool $dispatching = false;
+    /** Re-entrant dispatch depth for the current callback stack. */
+    public private(set) int $dispatchDepth = 0;
+    public bool $dispatching {
+        get => $this->dispatchDepth >= 1;
+    }
 
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
     /** @var \Closure(): void  */
     public private(set) ?\Closure $onUnregisterDoCallback = null;
 
@@ -146,9 +149,7 @@ trait HookInvokerTrait
 
     public function __destruct()
     {
-        if ($this->isDestructed) {
-            return;
-        }
+        if (self::$shutdownPhase || $this->isDestructed) return;
         $this->isDestructed = true;
 
         $this->removal->release(
@@ -179,7 +180,7 @@ trait HookInvokerTrait
     private function consumeOnceAndClean(): void
     {
         $this->removal->consumeOnce(
-            $this->once,
+            $this->config->once,
             $this,
             function (bool $removed, int $elapsedUs): void {
                 $this->emitLiveUnregistrationDebug(
@@ -209,7 +210,7 @@ trait HookInvokerTrait
      */
     private readonly HookArgumentBag $argumentBag;
 
-    private function buildHookArgs(array $args): array
+    private function buildHookArgs(array &$args): array
     {
         return $this->argumentBag->named($args);
     }
