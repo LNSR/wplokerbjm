@@ -2,10 +2,13 @@
 
 namespace WPLokerBJM\Core\Wordpress\Theme;
 
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
 use WPLokerBJM\Shared\Cache\{Cache, CacheKey};
 use WPLokerBJM\Core\Container\Attributes\{Action, Filter};
-use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleClassHookMetadata;
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Shared\Log\Logger;
+use WPLokerBJM\Shared\Utilities\SharedUtils;
+use WP_Site_Icon;
 
 /**
  * Leverage Wordpress theme feature for easier assets (logo,favicon,etc) management and integrate to frontend
@@ -25,8 +28,6 @@ use WPLokerBJM\Shared\Log\Logger;
  */
 class ThemeHooks
 {
-    public const THEME_DATA_HOOK = 'wplokerbjm_graphql_theme_data';
-
     /**
      * Register theme supports and image sizes.
      *
@@ -43,7 +44,7 @@ class ThemeHooks
      *
      * @return void
      */
-    #[Action('after_setup_theme', once: true)]
+    #[Action('setup_theme', once: true)]
     public function addThemeSupport(): void
     {
 
@@ -69,14 +70,16 @@ class ThemeHooks
         ]);
     }
 
+
+    #[Filter('site_icon_meta_tags', 11, once: true)]
     /**
      * @var class@anonymous::class
      */
-    #[Filter('site_icon_meta_tags', once: true)]
-    public private(set) ?ModuleClassHookMetadata $addSiteIconMetaTags {
+    public private(set) ?ModuleHookMetadata $addSiteIconMetaTags = null {
         get {
-            return $this->addSiteIconMetaTags ??= new class(__CLASS__, __PROPERTY__) extends ModuleClassHookMetadata {
+            return $this->addSiteIconMetaTags ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
                 private array $additionalSizes = [48, 96, 144, 256, 384, 512];
+                private array $metaTags = [];
 
                 public function __invoke(array $meta_tags): array
                 {
@@ -94,7 +97,12 @@ class ThemeHooks
                     $fallbackTag = $this->addFallbackSiteIconMetaTags();
                     $fallbackTag && $meta_tags[] = $fallbackTag;
 
-                    return $meta_tags;
+                    return $this->metaTags = $meta_tags;
+                }
+
+                public function getSiteIconMetaTags(): array
+                {
+                    return $this->metaTags = apply_filters('site_icon_meta_tags', $this->metaTags);
                 }
 
                 /**
@@ -139,18 +147,18 @@ class ThemeHooks
         }
     }
 
+    #[Filter('site_icon_image_sizes', 11)]
     /**
      * Provide additional site icon image sizes for generation.
      *
      * This filter adds a set of common icon sizes to be generated when a site icon is set.
      * It complements the default sizes provided by WordPress.
-     *
+     * @param array $sizes default sizes from @see WP_Site_Icon
      * @return int[] Array of additional icon sizes in pixels.
      */
-    #[Filter('site_icon_image_sizes')]
-    public function siteIconImageSizes(): array
+    public function siteIconImageSizes(array $sizes): array
     {
-        return [32, 48, 96, 144, 192, 256, 384, 512];
+        return $sizes = [32, 48, 96, 144, 192, 256, 384, 512];
     }
 
     /**
@@ -164,7 +172,6 @@ class ThemeHooks
      *   head elements when hydrating client code.
      * @return ThemeData
      */
-    #[Filter(ThemeHooks::THEME_DATA_HOOK, once: true)]
     public function themeData(): array
     {
         $loggedIn = is_user_logged_in();
@@ -190,7 +197,7 @@ class ThemeHooks
 
         // compute optional site icon <link> tags using the same filter used in addSiteIconMetaTags()
         $siteIconTags = '';
-        $tags = apply_filters('site_icon_meta_tags', []);
+        $tags = $this->addSiteIconMetaTags->getSiteIconMetaTags();
         if (!empty($tags) && is_array($tags)) {
             $siteIconTags = implode("\n", $tags);
         }

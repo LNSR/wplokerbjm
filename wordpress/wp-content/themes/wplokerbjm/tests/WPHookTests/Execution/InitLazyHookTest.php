@@ -59,7 +59,7 @@ class InitLazyHookTest extends WplokerbjmTestCase
     {
         $targetResolver = new ContainerRegistryHookTargetResolver();
         $registry = $this->createRegistry($registrations, $this->container);
-        return new Init($registry);
+        return new Init($registry, $this->container->get(WPHooksInstanceRegistry::class));
     }
 
     public function testInstanceHookIsNotResolvedAtRegistration(): void

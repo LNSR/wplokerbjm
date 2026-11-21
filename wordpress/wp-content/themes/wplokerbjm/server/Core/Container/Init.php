@@ -3,7 +3,7 @@
 namespace WPLokerBJM\Core\Container;
 
 use WPLokerBJM\Core\Container\Attributes\Action;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
 use WPLokerBJM\Shared\Log\Logger;
 use WPLokerBJM\Shared\Utilities\SharedUtils;
 
@@ -28,7 +28,8 @@ class Init
     private bool $initialized = false;
 
     public function __construct(
-        private readonly WPHooksContainerRegistry $registry,
+        private readonly WPHooksContainerRegistry $containerRegistry,
+        private readonly WPHooksInstanceRegistry $instanceRegistry
     ) {}
 
     public function __destruct()
@@ -42,6 +43,28 @@ class Init
         SharedUtils::doActivityAtEndRequest(Logger::flush(...));
     }
 
+    #[Action('muplugins_loaded', PHP_INT_MAX, 0, once: true)]
+    #[Action('plugins_loaded', PHP_INT_MAX, 0, once: true)]
+    #[Action('setup_theme', PHP_INT_MAX, 0, once: true)]
+    #[Action('after_setup_theme', PHP_INT_MAX, 0, once: true)]
+    #[Action('init', PHP_INT_MAX, 0, once: true)]
+    #[Action('wp_loaded', PHP_INT_MAX, 0, once: true)]
+    #[Action('parse_request', PHP_INT_MAX, 0, once: true)]
+    #[Action('rest_api_init', PHP_INT_MAX, 0, once: true)]
+    #[Action('admin_init', PHP_INT_MAX, 0, once: true)]
+    #[Action('template_redirect', PHP_INT_MAX, 0, once: true)]
+    #[Action('wp', PHP_INT_MAX, 0, once: true)]
+    #[Action('wp_abilities_api_init', PHP_INT_MAX, 0, once: true)]
+    #[Action('wp_footer', PHP_INT_MAX, 0, once: true)]
+    #[Action('wp_head', PHP_INT_MAX, 0, once: true)]
+    #[Action('wp_enqueue_scripts', PHP_INT_MAX, 0, once: true)]
+    #[Action('send_headers', PHP_INT_MAX, 0, once: true)]
+    public function reconcileRegistries(): void
+    {
+        $this->containerRegistry->reconcileBookkeeping(false);
+        $this->instanceRegistry->reconcileBookkeeping(false);
+    }
+
     /**
      * Register all WordPress hooks from attributes via the registry.
      *
@@ -53,7 +76,7 @@ class Init
             return; // prevent double registration of hooks
         }
 
-        $this->registry->initialize();
+        $this->containerRegistry->initialize();
         $this->initialized = true;
     }
 }

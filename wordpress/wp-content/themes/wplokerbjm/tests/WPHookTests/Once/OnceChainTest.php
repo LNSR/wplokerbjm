@@ -26,7 +26,7 @@ use WPLokerBJM\Tests\Support\WplokerbjmTestCase;
  */
 final class OnceChainTest extends WplokerbjmTestCase
 {
-    private const HOOK = 'once_chain';
+    public const HOOK = 'once_chain';
 
     private Container $container;
 
@@ -98,7 +98,6 @@ final class OnceChainTest extends WplokerbjmTestCase
         }
 
         \do_action(self::HOOK, $assertions);
-
         self::assertSame(range(0, 9), $this->onceChainService->fired);
 
         // The last priority is still queued because no further invoker ran.
@@ -206,6 +205,7 @@ final class OnceChainTest extends WplokerbjmTestCase
                 public function p5(array $assertions = []): void
                 {
                     $this->record(5, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */

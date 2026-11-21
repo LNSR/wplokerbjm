@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace WPLokerBJM\Transport\REST\Route;
 
+use RankMath\Rest\Headless;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler\DeferredSchedulerGuard;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
 use WPLokerBJM\Transport\REST\Controllers\Ingest\LowonganIngestController;
 use WPLokerBJM\Transport\REST\Controllers\Ingest\LowonganIngestOptionsController;
 use WPLokerBJM\Core\Container\Attributes\Action;
@@ -24,9 +27,17 @@ final class LowonganIngestRoute
         'rest_api_init',
         acceptedArgs: 0,
         deferRegisterUntilHook: 'parse_request',
-        registerIf: static function (): bool {
-            return WPRestJWTHooks::isActive() &&
-                isset($_SERVER['REQUEST_URI']) && \str_contains($_SERVER['REQUEST_URI'], rest_get_url_prefix() . '/' . self::NAMESPACE);
+        registerIf: static function (WPHooksContainerRegistry $registry): bool {
+            try {
+                return WPRestJWTHooks::isActive() &&
+                    isset($_SERVER['REQUEST_URI']) && \str_contains($_SERVER['REQUEST_URI'], rest_get_url_prefix() . '/' . self::NAMESPACE);
+            } finally {
+                /**
+                 * @see Headless::setup_post_head() indiscriminately remove scheduler its trigger hook via 'remove_all_actions`.
+                 * So we immediately discard scheduler after first evaluation so @see DeferredSchedulerGuard backtrace won't be triggered on dev
+                 */
+                $registry->unregisterDeferredByCallable([__CLASS__, 'registerRoutes']);
+            }
         }
     )]
     public function registerRoutes(): void
