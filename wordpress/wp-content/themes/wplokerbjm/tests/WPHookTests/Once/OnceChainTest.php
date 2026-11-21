@@ -26,7 +26,7 @@ use WPLokerBJM\Tests\Support\WplokerbjmTestCase;
  */
 final class OnceChainTest extends WplokerbjmTestCase
 {
-    private const HOOK = 'once_chain';
+    public const HOOK = 'once_chain';
 
     private Container $container;
 
@@ -98,7 +98,6 @@ final class OnceChainTest extends WplokerbjmTestCase
         }
 
         \do_action(self::HOOK, $assertions);
-
         self::assertSame(range(0, 9), $this->onceChainService->fired);
 
         // The last priority is still queued because no further invoker ran.
@@ -176,54 +175,63 @@ final class OnceChainTest extends WplokerbjmTestCase
                 public function p0(array $assertions = []): void
                 {
                     $this->record(0, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p1(array $assertions = []): void
                 {
                     $this->record(1, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p2(array $assertions = []): void
                 {
                     $this->record(2, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p3(array $assertions = []): void
                 {
                     $this->record(3, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p4(array $assertions = []): void
                 {
                     $this->record(4, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p5(array $assertions = []): void
                 {
                     $this->record(5, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p6(array $assertions = []): void
                 {
                     $this->record(6, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p7(array $assertions = []): void
                 {
                     $this->record(7, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */
                 public function p8(array $assertions = []): void
                 {
                     $this->record(8, $assertions);
+                    \do_action(OnceChainTest::HOOK, $assertions);
                 }
 
                 /** @param array<int,callable> $assertions */

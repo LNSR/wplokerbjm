@@ -5,12 +5,11 @@ namespace WPLokerBJM\Core\Wordpress\Plugins\ThirdParty;
 use WPLokerBJM\Core\Container\Attributes\Injectable;;
 
 use WPLokerBJM\Core\Wordpress\Plugins\PluginConfigInterface;
-use WPlokerBJM\Core\Container\Attributes\Filter;
 use WPLokerBJM\Core\Wordpress\Plugins\PluginList;
 use WPLokerBJM\Shared\Utilities\{SharedUtils};
 use RankMath\SEO_Analysis\SEO_Analyzer;
 use RankMath\OpenGraph\Image;
-use WPLokerBJM\Core\Container\Attributes\Action;
+use WPLokerBJM\Core\Container\Attributes\{Action, Filter};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
 
 /**
@@ -32,7 +31,8 @@ final class Rankmath implements PluginConfigInterface
 	#[Action('rank_math/loaded', once: true)]
 	private function boot(): void
 	{
-		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, self::class);
+		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_TAGS, ['rank_math']);
+		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
 	}
 
 	/**

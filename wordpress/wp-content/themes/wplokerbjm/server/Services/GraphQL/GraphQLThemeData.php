@@ -2,7 +2,6 @@
 
 namespace WPLokerBJM\Services\GraphQL;
 
-use ThemeData;
 use WPLokerBJM\Core\Wordpress\Theme\ThemeHooks;
 
 /**
@@ -10,11 +9,13 @@ use WPLokerBJM\Core\Wordpress\Theme\ThemeHooks;
  */
 class GraphQLThemeData
 {
+    public function __construct(private ThemeHooks $themeData) {}
+
     /**
      * @return ThemeData
      */
     public function createThemeData(): array
     {
-        return \apply_filters(ThemeHooks::THEME_DATA_HOOK, []); //Cached Internally
+        return $this->themeData->themeData(); //Cached Internally
     }
 }

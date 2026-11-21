@@ -116,7 +116,14 @@ class JobsDataResolver
     public function resolveJobDetail($root, array $args): array
     {
         try {
-            return $this->jobDetailComponents->getJobDetailProps($args, current_user_can('edit_post'));
+            $postId = isset($args['id']) ? (int) $args['id'] : 0;
+
+            $userHasCapability = $postId > 0 && current_user_can('edit_post', $postId);
+
+            return $this->jobDetailComponents->getJobDetailProps(
+                $args,
+                $userHasCapability
+            );
         } catch (\Exception $e) {
             Logger::error('GraphQL', 'JobsDataResolver::resolveJobDetail error: ' . $e->getMessage());
             return [];
