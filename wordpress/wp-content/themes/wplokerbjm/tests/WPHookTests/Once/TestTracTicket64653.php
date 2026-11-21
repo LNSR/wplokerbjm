@@ -163,47 +163,63 @@ final class TestTracTicket64653 extends TestCase
         self::assertTrue(has_action('spike_defer'), 'callbacks linger until flushed outside dispatch');
     }
 
-    public function testTracTicket61263ExactReproduction(): void
+    public function testTracTicket64653ExactReproduction(): void
     {
         $log = new ArrayObject();
 
-        add_action('spike_61263_exact', static function () use ($log): void {
+        add_action('spike_64653_exact', static function () use ($log): void {
             $log[] = 999;
 
-            remove_all_actions('spike_61263_exact', 999);
+            remove_all_actions('spike_64653_exact', 999);
         }, 999);
 
-        add_action('spike_61263_exact', static function () use ($log): void {
+        add_action('spike_64653_exact', static function () use ($log): void {
             $log[] = 1000;
         }, 1000);
 
-        do_action('spike_61263_exact');
+        do_action('spike_64653_exact');
 
         self::assertSame([999, 1000], $log->getArrayCopy());
     }
 
-    public function testTracTicket61263RemoveAllActionsSkipsHigherPriority(): void
+    public function testTracTicket64653RemoveAllActionsSkipsHigherPriority(): void
     {
         $log = new ArrayObject();
 
-        add_action('spike_61263', static function () use ($log): void {
+        add_action('spike_64653', static function () use ($log): void {
             $log[] = 10;
         }, 10);
 
-        add_action('spike_61263', static function () use ($log): void {
+        add_action('spike_64653', static function () use ($log): void {
             $log[] = 999;
 
-            // The #61263 removal operation.
-            remove_all_actions('spike_61263', 999);
+            // The #64653 removal operation.
+            remove_all_actions('spike_64653', 999);
         }, 999);
 
-        add_action('spike_61263', static function () use ($log): void {
+        add_action('spike_64653', static function () use ($log): void {
             $log[] = 1000;
         }, 1000);
 
-        do_action('spike_61263');
+        do_action('spike_64653');
 
         self::assertSame([10, 999], $log->getArrayCopy());
+    }
+
+    public function testSelfRemovalOnAllHookCorruptCurrentFilter(): void
+    {
+        $capturedStack = new ArrayObject();
+
+        // the only 'all' hook
+        add_action('all', static fn() => remove_all_actions('all'), 10);
+
+        add_action('spike_all_deferred', static fn() => $capturedStack->exchangeArray($GLOBALS['wp_current_filter']), 10);
+
+        do_action('spike_all_deferred');
+
+        self::assertSame(['spike_all_deferred', 'spike_all_deferred'], $capturedStack->getArrayCopy());
+        self::assertSame(['spike_all_deferred'], $GLOBALS['wp_current_filter']);
+        self::assertTrue(doing_action('spike_all_deferred'));
     }
 }
 

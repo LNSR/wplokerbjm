@@ -47,7 +47,7 @@ class CloudflareCachePurger
      * Purge the entire zone on the first term change of the request.
      */
     #[Action('created_term', 10, 0)]
-    #[Action('edit_term', 10, 0)]
+    #[Action('edited_term', 10, 0)]
     #[Action('set_object_terms', 10, 0)]
     #[Action('delete_term', 10, 0)]
     private \Closure $purgeOnTermChange { get => $this->purgeOnTermChange ??= $this->createHandler(__PROPERTY__); }

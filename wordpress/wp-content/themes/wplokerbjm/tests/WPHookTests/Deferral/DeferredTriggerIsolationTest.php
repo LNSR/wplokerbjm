@@ -109,7 +109,7 @@ final class DeferredTriggerIsolationTest extends WplokerbjmTestCase
             ],
         ];
 
-        $registry = $this->createRegistry($registrations, $this->serviceContainer);
+        $registry = $this->createContainerRegistry($registrations, $this->serviceContainer);
         $registry->initialize();
 
         $this->assertNull($this->findRegisteredHook('action', 'shared_destination'));

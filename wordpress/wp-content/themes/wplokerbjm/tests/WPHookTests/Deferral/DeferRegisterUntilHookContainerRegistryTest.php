@@ -39,7 +39,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testBootGateIsSkippedAndEntryIsDeferred(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -59,7 +59,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testTriggerFiresAndActivatesWhenRegisterIfPasses(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -84,7 +84,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testSchedulerIsAFilterAndPassesTriggerValueThrough(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -109,7 +109,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
     public function testGateFailureKeepsEntryDeferredAndListenerRearms(): void
     {
         $allow = false;
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -139,7 +139,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testExecuteIfWithRequestScopedParamIsSkippedAtActivation(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -172,7 +172,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testTriggerClosureResolvesHookNameThroughContainer(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -206,7 +206,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
         // Real did_action() reads the $wp_actions global.
         $GLOBALS['wp_actions']['graphql_init'] = 1;
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -229,7 +229,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
     public function testActivationEarlierBeforeHookTriggerWillTriggerSchedulerUnregister(): void
     {
         $allow = false;
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -253,6 +253,46 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
         do_action('defer_register_closure_trigger', 'dynamic');
         self::assertSame(['dynamic'], ExecuteIfActionService::$capturedValues, 'Hook must be executed after activation.');
+    }
+
+    public function testSchedulerRemovalOnSameHookDoesNotSkipAdjacentPriorities(): void
+    {
+        $registry = $this->createContainerRegistry([
+            $this->action(
+                ExecuteIfActionService::class,
+                'onExecuteIfAction',
+                'same_hook_trigger',
+                priority: PHP_INT_MIN + 2,
+                registerIf: static fn(): bool => true,
+                deferRegisterUntilHook: 'same_hook_trigger',
+                hookArgs: ['value'],
+            ),
+        ]);
+        $registry->initialize();
+
+        $before = static function (): void {
+            ExecuteIfActionService::$capturedValues[] = 'before';
+        };
+        $after = static function (): void {
+            ExecuteIfActionService::$capturedValues[] = 'after';
+        };
+
+        add_action('same_hook_trigger', $before, PHP_INT_MIN + 1, 0);
+        add_action('same_hook_trigger', $after, PHP_INT_MIN + 3, 0);
+
+        do_action('same_hook_trigger', 'activated');
+
+        self::assertArrayNotHasKey(
+            PHP_INT_MIN,
+            $GLOBALS['wp_filter']['same_hook_trigger']->callbacks,
+            'The one-shot scheduler must remove itself without leaving its priority bucket behind.',
+        );
+
+        self::assertSame(
+            ['before', 'activated', 'after'],
+            ExecuteIfActionService::$capturedValues,
+            'Scheduler self-removal must not skip an adjacent priority; same-hook activation must run in place.',
+        );
     }
 
     /**

@@ -378,7 +378,7 @@ class ExecuteIfFilterService
  * Test fixture: a runtime-registered instance whose #[Action] carries an
  * executeIf closure.
  *
- * Attribute closures are static and scoped to the declaring class (PHP 8.1
+ * Attribute closures are static and scoped to the declaring class (PHP 8.5
  * RFC 'Closures in constant expressions'); the runtime registry invokes them
  * directly at fire time — no container access involved.
  */
@@ -433,8 +433,8 @@ class DynamicHookService
  * Test fixture: a runtime-registered instance whose #[Action] carries a
  * closure hook name.
  *
- * Attribute closures are static and scoped to the declaring class (PHP 8.1
- * RFC 'Closures in constant expressions'); the runtime registry invokes them
+ * Attribute closures are static and scoped to the declaring class (PHP 8.5
+ * 'Closures in constant expressions'); the runtime registry invokes them
  * directly at registration time to resolve the hook name.
  */
 class RuntimeDynamicService

@@ -59,7 +59,7 @@ class DynamicTagTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('dynamic_tag_active', 'hello');
@@ -86,7 +86,7 @@ class DynamicTagTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         self::assertNull($this->findRegisteredHook('action', 'dynamic_tag_deferred'));
@@ -109,7 +109,7 @@ class DynamicTagTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         self::assertNull($this->findRegisteredHook('action', 'dynamic_tag_bad'));
@@ -127,7 +127,7 @@ class DynamicTagTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $registry->unregisterByTags(['static-one']);
@@ -146,7 +146,7 @@ class DynamicTagTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         self::assertNull($this->findRegisteredHook('action', 'bad_tuple_tag'));
@@ -165,7 +165,7 @@ class DynamicTagTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('enum_tag_active', 'enum');

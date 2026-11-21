@@ -331,7 +331,7 @@ class Cache
                 return false;
             }
             $result = wp_cache_flush_group($group);
-            Logger::info('Cache', "Cache flushGroup result for group '{$group}': " . ($result ? 'success' : 'failure'));
+            SharedUtils::isDevelopment() && Logger::info('Cache', "Cache flushGroup result for group '{$group}': " . ($result ? 'success' : 'failure'));
             return $result;
         } catch (\Exception $e) {
             Logger::error('Cache', 'Cache::flushGroup error: ' . $e->getMessage());

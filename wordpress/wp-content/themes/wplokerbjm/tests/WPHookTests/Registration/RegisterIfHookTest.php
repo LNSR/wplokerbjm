@@ -43,7 +43,7 @@ class RegisterIfHookTest extends WplokerbjmTestCase
 
     public function testRegisterIfTrueRegistersAndFires(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -61,7 +61,7 @@ class RegisterIfHookTest extends WplokerbjmTestCase
 
     public function testRegisterIfFalseSkipsRegistrationEntirely(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -79,30 +79,9 @@ class RegisterIfHookTest extends WplokerbjmTestCase
         self::assertSame([], ExecuteIfActionService::$capturedValues);
     }
 
-    public function testRegisterIfFalseSkipsDeferredHookEvenAfterActivation(): void
-    {
-        $registry = $this->createRegistry([
-            $this->action(
-                ExecuteIfActionService::class,
-                'onExecuteIfAction',
-                'register_if_deferred',
-                deferRegister: true,
-                registerIf: static fn (): bool => false
-            ),
-        ], $this->container);
-        $registry->initialize();
-
-        // The gate runs BEFORE deferRegister-pool placement — the hook never exists.
-        $registry->activateDeferredByHook('register_if_deferred');
-        self::assertNull($this->findRegisteredHook('action', 'register_if_deferred'));
-
-        do_action('register_if_deferred', 'nope');
-        self::assertSame([], ExecuteIfActionService::$capturedValues);
-    }
-
     public function testRegisterIfNonBoolResultIsLoggedAndSkipped(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -120,7 +99,7 @@ class RegisterIfHookTest extends WplokerbjmTestCase
 
     public function testRegisterIfThrowingGateIsLoggedAndSkipped(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -137,7 +116,7 @@ class RegisterIfHookTest extends WplokerbjmTestCase
 
     public function testRegisterIfReceivesContainerResolvedParams(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',

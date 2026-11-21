@@ -26,7 +26,7 @@ use WPLokerBJM\Tests\Support\WplokerbjmTestCase;
  */
 final class OnceChainTest extends WplokerbjmTestCase
 {
-    private const HOOK = 'once_chain';
+    public const HOOK = 'once_chain';
 
     private Container $container;
 
@@ -47,7 +47,7 @@ final class OnceChainTest extends WplokerbjmTestCase
 
     public function testEveryOnceActionOnSameHookFiresAndIsRemoved(): void
     {
-        $registry = $this->createRegistry($this->chainRegistrations(), $this->container);
+        $registry = $this->createContainerRegistry($this->chainRegistrations(), $this->container);
         $registry->initialize();
 
         $this->assertNotNull($this->findRegisteredHook('action', self::HOOK));
@@ -70,7 +70,7 @@ final class OnceChainTest extends WplokerbjmTestCase
         // start of the NEXT priority, not from a post-dispatch sweep.
         $this->flushQueuedRemovalsAfterDispatch = false;
 
-        $registry = $this->createRegistry($this->chainRegistrations(), $this->container);
+        $registry = $this->createContainerRegistry($this->chainRegistrations(), $this->container);
         $registry->initialize();
 
         $assertions = [];
@@ -98,7 +98,6 @@ final class OnceChainTest extends WplokerbjmTestCase
         }
 
         \do_action(self::HOOK, $assertions);
-
         self::assertSame(range(0, 9), $this->onceChainService->fired);
 
         // The last priority is still queued because no further invoker ran.

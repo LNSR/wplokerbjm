@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers;
 
 use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler\DeferredScheduler;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Handlers\{ContainerRegistryHandlerEntry, RuntimeRegistryHandlerEntry};
 use WPLokerBJM\Core\Container\Support\WPHooks\Trait\{HandlerEntryTrait, HandlerEntryUniqueKey};
-use WPLokerBJM\Shared\Log\Logger;
 use WPLokerBJM\Shared\Utilities\DataObject\AbstractDataObject;
 use WPLokerBJM\Shared\Utilities\SharedUtils;
 use WeakReference;
@@ -22,10 +23,9 @@ use WPLokerBJM\Shared\Utilities\DataObject\TraitDataObject;
 /**
  * @phpstan-import-type HookType from HookRegistration
  * @phpstan-import-type CallablePlan from WPHookPlanProvider
- * @phpstan-import-type AvailaibleHandlerType from HandlerEntryTrait
  * @phpstan-type DeferredHookEntry array{
  *     hook: string,
- *     handler: AvailaibleHandlerType,
+ *     handler: HookInvoker,
  *     type: 'action'|'filter',
  *     priority: int,
  *     acceptedArgs: int,
@@ -39,8 +39,7 @@ use WPLokerBJM\Shared\Utilities\DataObject\TraitDataObject;
  *     onUnregisterDoParams: CallablePlan,
  *     key: HookKey,
  *     instance: WeakReference<object>|null,
- *     removeEntryIndexCallback: (\Closure(static $entry): void)|null,
- *     removeAutoSchedulerCallback: (\Closure(static $entry): void)|null,
+ *     onEntryRemovalCallback: (\Closure(static $entry): void)|null,
  * }>>
  */
 final class DeferredHookEntryHandler
@@ -48,6 +47,18 @@ final class DeferredHookEntryHandler
     /** @use TraitDataObject<DeferredHookEntry> */
     use TraitDataObject;
     use HandlerEntryUniqueKey;
+
+    /**
+     * Entry was removed from its deferred pool by the owning defer manager.
+     */
+    public private(set) bool $releasedFromPool = false;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
+    /** @var WeakReference<static>  */
+    public readonly WeakReference $self;
+    /** @var WeakReference<DeferredScheduler>|null */
+    protected ?WeakReference $schedulerRef = null;
+
     /**
      * @param DeferredHookEntry['hook'] $hook
      * @param DeferredHookEntry['handler'] $handler
@@ -64,8 +75,7 @@ final class DeferredHookEntryHandler
      * @param DeferredHookEntry['onUnregisterDoParams'] $onUnregisterDoParams
      * @param DeferredHookEntry['key'] $key
      * @param DeferredHookEntry['instance'] $instance Exclusive for @see WPHooksInstanceRegistry owner
-     * @param DeferredHookEntry['removeEntryIndexCallback'] $removeEntryIndexCallback
-     * @param DeferredHookEntry['removeAutoSchedulerCallback'] $removeAutoSchedulerCallback
+     * @param DeferredHookEntry['onEntryRemovalCallback'] $onEntryRemovalCallback
      */
     public function __construct(
         public readonly string $hook,
@@ -83,30 +93,69 @@ final class DeferredHookEntryHandler
         public readonly array $onUnregisterDoParams,
         public readonly HookKey $key,
         public readonly ?WeakReference $instance = null,
-        private ?\Closure $removeEntryIndexCallback = null,
-        private ?\Closure $removeAutoSchedulerCallback = null,
-    ) {}
+        private ?\Closure $onEntryRemovalCallback = null,
+        public readonly HookLoggerInterface $logger = new NullHookLogger(),
+    ) {
+        $this->self = WeakReference::create($this);
+        if (self::$shutdownFunctionRegistered) return;
+        register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
+    }
 
     public function __destruct()
     {
-        \is_callable($this->removeEntryIndexCallback) && ($this->removeEntryIndexCallback)($this);
-        \is_callable($this->removeAutoSchedulerCallback) && ($this->removeAutoSchedulerCallback)($this);
-        SharedUtils::isDevelopment() && Logger::debug(__METHOD__, "Deferred entry destroyed; removing entry indexes: ", [
-            'invokerLabel' => $this->handler->label,
-        ]);
-        unset($this->removeEntryIndexCallback, $this->removeAutoSchedulerCallback);
+        if (self::$shutdownPhase) return;
+        $this->releaseFromPool();
+        $this->schedulerRef?->get()?->schedulerHookActionCommand('remove');
     }
 
-    /** @param DeferredHookEntry['removeEntryIndexCallback'] $callback */
-    public function setOnEntryRemovalRemoveIndexesCallback(\Closure $callback): void
+    /** @param DeferredHookEntry['onEntryRemovalCallback'] $callback */
+    public function setOnEntryRemovalCallback(\Closure $callback): void
     {
-        $this->removeEntryIndexCallback = $callback;
+        $this->onEntryRemovalCallback = $callback;
     }
 
-    /** @param DeferredHookEntry['removeAutoSchedulerCallback'] $callback */
-    public function setOnEntryRemovalRemoveSchedulerCallback(\Closure $callback): void
+    /**
+     * Install scheduler reference to tied up its lifecycle with the entry
+     * @param \WeakReference<DeferredScheduler> $schedulerRef
+     * @return void
+     */
+    public function setScheduler(\WeakReference $schedulerRef): void
     {
-        $this->removeAutoSchedulerCallback = $callback;
+        $this->schedulerRef = $schedulerRef;
+    }
+
+    /**
+     * Mark the entry as formally removed from its deferred pool and run the
+     * removal callback immediately.
+     *
+     * Idempotent: the destructor may call this again after a manager already
+     * released the entry. Running the callback here (rather than only from
+     * __destruct) removes the scheduler as soon as the pool drops the entry,
+     * even if another caller still holds the entry object.
+     */
+    public function releaseFromPool(): void
+    {
+        if ($this->releasedFromPool) return;
+
+        $this->releasedFromPool = true;
+
+        $callback = $this->onEntryRemovalCallback;
+        $this->onEntryRemovalCallback = null;
+
+        if ($callback === null) {
+            return;
+        }
+
+        try {
+            $callback($this);
+        } catch (\Throwable $e) {
+            $this->logger->error(__METHOD__, 'Entry removal callback failed for ' . $this->handler->label, [
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+        }
     }
 
     public static function fromContainerRegistryHandlerEntry(ContainerRegistryHandlerEntry $entry): self
@@ -126,6 +175,7 @@ final class DeferredHookEntryHandler
             once: $entry->once,
             onUnregisterDo: $entry->onUnregisterDo,
             onUnregisterDoParams: $entry->onUnregisterDoParams,
+            logger: $entry->logger,
         );
     }
 
@@ -146,7 +196,8 @@ final class DeferredHookEntryHandler
             once: $entry->once,
             onUnregisterDo: $entry->onUnregisterDo,
             onUnregisterDoParams: $entry->onUnregisterDoParams,
-            instance: $entry->owner
+            instance: $entry->owner,
+            logger: $entry->logger,
         );
     }
 }

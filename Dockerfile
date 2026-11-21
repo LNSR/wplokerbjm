@@ -1,4 +1,4 @@
-FROM wordpress:php8.5-fpm AS extension-builder
+FROM wordpress:php8.6-fpm AS extension-builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -40,18 +40,26 @@ RUN apt-get update --allow-releaseinfo-change && \
 RUN curl -o /usr/local/bin/wp -L https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar && \
     chmod +x /usr/local/bin/wp
 
-RUN curl -sSLf -o /usr/local/bin/install-php-extensions https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions && \
-    chmod +x /usr/local/bin/install-php-extensions
+RUN curl -sSLf \
+        -o /usr/local/bin/install-php-extensions \
+        https://github.com/mlocati/install-php-extensions/releases/latest/download/install-php-extensions \
+    && chmod +x /usr/local/bin/install-php-extensions
 
-RUN install-php-extensions redis imagick apcu igbinary msgpack yaml brotli bcmath calendar curl exif gd gettext gmp intl mbstring mysqli pcntl soap sockets sodium sysvmsg sysvsem sysvshm xml zip zstd psr fileinfo inotify
+RUN install-php-extensions \
+    redis imagick apcu msgpack brotli \
+    bcmath calendar curl exif gd gettext gmp intl \
+    mbstring mysqli pcntl soap sockets sodium \
+    sysvmsg sysvsem sysvshm xml zip zstd fileinfo inotify
 
+# igbinary, yaml isnt compatible yet for 8.6
 
 FROM extension-builder AS development-builder
 
-RUN install-php-extensions xdebug
+# xdebug isnt compatible yet for 8.6
+# RUN install-php-extensions xdebug
 
 
-FROM wordpress:php8.5-fpm AS runtime-base
+FROM wordpress:php8.6-fpm AS runtime-base
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -59,6 +67,7 @@ RUN apt-get update --allow-releaseinfo-change && \
     apt-get install -y --no-install-recommends \
     ca-certificates \
     imagemagick \
+    liblzf1 \
     curl \
     jpegoptim \
     optipng \
