@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Trait;
 
-use AvailaibleHandlerType;
+use WPLokerBJM\Core\Container\Support\WPHooks\Debug\LiveDebugPhase;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksInstanceRegistry;
 use WeakReference;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{
     LiveUnregistrationPhase,
@@ -14,12 +15,10 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Handlers\{
     RuntimeRegistryHandlerEntry,
     ContainerRegistryHandlerEntry,
-    WPHooksInstanceRegistry
 };
-use WPLokerBJM\Shared\Log\Logger;
+use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
 use WPLokerBJM\Shared\Utilities\DataObject\TraitDataObject;
 use WPLokerBJM\Shared\Utilities\SharedUtils;
-use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
 
 /**
  * @mixin ContainerRegistryHandlerEntry&RuntimeRegistryHandlerEntry
@@ -31,42 +30,53 @@ trait HandlerEntryTrait
     use TraitDataObject;
     public private(set) null|WeakReference|HookInvoker $handler = null {
         get => $this->handler instanceof WeakReference ? $this->handler->get() : $this->handler = null;
-        set => \is_object($value) ? WeakReference::create($value) : $value;
+        set => \is_object($value)
+            ? ($value instanceof WeakReference
+                ? $value
+                : WeakReference::create($value)
+            )
+            : $value;
     }
     /** Cached invoker label in case destroyed */
     public readonly string $invokerLabel;
     public private(set) int $unregistrationFailureCount = 0;
     public private(set) bool $registered = false;
+    /** @var ?\Closure(static $entry): void */
+    public private(set) ?\Closure $onEntryRemoval = null;
+    public private(set) bool $releasedFromPool = false;
 
     /**
      * Automatically unregister handler when this entry have 0 reference, useful for @see WPHooksInstanceRegistry.
      */
     public function __destruct()
     {
-        if (!$this->registered) return;
-        $this->unregister(UnregistrationSource::Destructor);
+        if (static::$shutdownPhase) return;
+        $this->releaseFromPool();
+        $cb = $this->handler?->onUnregisterDoCallback ?? null;
+        if (is_callable($cb)) $cb();
     }
 
     public function register(): static
     {
-        if ($this->registered || $this->handler === null) return $this;
+        $handler = $this->handler;
+        if ($this->registered || $handler === null) return $this;
         match ($this->type) {
-            'action' => add_action($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
-            'filter' => add_filter($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
+            'action' => \add_action($this->hook, $handler, $this->priority, $this->acceptedArgs),
+            'filter' => \add_filter($this->hook, $handler, $this->priority, $this->acceptedArgs),
         };
         $this->registered = true;
         try {
-            $this->handler->initOnUnregisterDoCallback();
+            $handler->initOnUnregisterDoCallback();
         } catch (\Throwable $e) {
-            Logger::error(__METHOD__, 'Failed to prepare onUnregisterDo for ', [
-                'invokerLabel' => $this->handler->label,
+            $this->logger->error(__METHOD__, 'Failed to prepare onUnregisterDo for ', [
+                'invokerLabel' => $handler->label,
                 'message' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
                 'file' => $e->getFile(),
                 'line' => $e->getLine(),
             ]);
         }
-        $this->handler->emitLiveDebug(\WPLokerBJM\Core\Container\Support\WPHooks\Debug\LiveDebugPhase::Registered);
+        $handler->emitLiveDebug(LiveDebugPhase::Registered);
         return $this;
     }
 
@@ -92,10 +102,10 @@ trait HandlerEntryTrait
             ));
             return false;
         }
-
+        $handler = $this->handler;
         $result = match ($this->type) {
-            'action' => remove_action($this->hook, $this->handler, $this->priority),
-            'filter' => remove_filter($this->hook, $this->handler, $this->priority),
+            'action' => remove_action($this->hook, $handler, $this->priority),
+            'filter' => remove_filter($this->hook, $handler, $this->priority),
         };
 
         $elapsedUs = (int) ((\hrtime(true) - $startedAt) / 1000);
@@ -114,7 +124,7 @@ trait HandlerEntryTrait
         }
 
         $this->registered = false;
-        if (is_callable($this->handler?->onUnregisterDoCallback ?? null)) ($this->handler->onUnregisterDoCallback)();
+        if (is_callable($handler?->onUnregisterDoCallback ?? null)) ($handler->onUnregisterDoCallback)();
 
         $this->emitUnregistration(LiveUnregistrationPhase::Unregistered, new LiveUnregistrationResultDTO(
             requestedBy: $requestedBy,
@@ -123,31 +133,58 @@ trait HandlerEntryTrait
             stillDispatching: $this->stillDispatchingSameHook(),
             elapsedUs: (int) ((\hrtime(true) - $startedAt) / 1000),
         ));
-
         return $result;
     }
 
     public function stillDispatchingSameHook(): bool
     {
         return match ($this->type) {
-            'action' => doing_action($this->hook),
-            'filter' => doing_filter($this->hook),
+            'action' => \doing_action($this->hook),
+            'filter' => \doing_filter($this->hook),
             default => false,
         };
     }
 
     public function isCurrentlyExecuting(): bool
     {
-        return $this->handler?->dispatching ?? false;
+        return ($this->handler?->dispatchDepth ?? 0) >= 1;
     }
 
     public function hasCallbackRegisteredOnWordpress(): bool
     {
         if ($this->handler === null) return false;
         return match ($this->type) {
-            'action' => has_action($this->hook, $this->handler, $this->priority),
-            'filter' => has_filter($this->hook, $this->handler, $this->priority),
+            'action' => \has_action($this->hook, $this->handler, $this->priority),
+            'filter' => \has_filter($this->hook, $this->handler, $this->priority),
         };
+    }
+
+    /** @param \Closure(static): void $callback */
+    public function setOnEntryRemovalCallback(\Closure $callback): void
+    {
+        $this->onEntryRemoval = $callback;
+    }
+
+    public function releaseFromPool(): void
+    {
+        if ($this->releasedFromPool) return;
+
+        $this->releasedFromPool = true;
+
+        $callback = $this->onEntryRemoval;
+        $this->onEntryRemoval = null;
+
+        if ($callback === null) return;
+
+        try {
+            $callback($this);
+        } catch (\Throwable $e) {
+            $this->logger->error(__METHOD__, 'Entry removal callback failed for ' . $this->invokerLabel, [
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+        }
     }
 
     /**

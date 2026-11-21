@@ -2,6 +2,8 @@
 
 namespace WPLokerBJM\Core\Wordpress;
 
+use RankMath\Frontend\Head;
+use WPLokerBJM\Core\Wordpress\Plugins\ThirdParty\Rankmath;
 use WPLokerBJM\Shared\Utilities\SharedUtils;
 use WPLokerBJM\Models\Schema\PostTypes;
 use WPLokerBJM\Shared\Log\Logger;
@@ -12,33 +14,6 @@ use WPLokerBJM\WPLokerBJMBootstrap;
 /*======================================================================
  | Temporary Global Hooks Classes Purgatory
  ======================================================================*/
-
-/*======================================================================
- | META TAGS / SEO
- ======================================================================*/
-
-/**
- * Adds noindex and nofollow directives to robots meta tag.
- * - Noindex for lowongan post type archive page.
- * - Noindex,nofollow for staging/dev subdomains.
- */
-class RobotsHooks
-{
-    #[Filter('wp_robots')]
-    public function __invoke(array $robots): array
-    {
-        if (is_post_type_archive(PostTypes::POST_TYPE_LOWONGAN)) {
-            $robots['noindex'] = true;
-        }
-
-        if (defined('WP_LOKERBJM_NO_INDEX') && WP_LOKERBJM_NO_INDEX) {
-            $robots['noindex'] = true;
-            $robots['nofollow'] = true;
-        }
-
-        return $robots;
-    }
-}
 
 /*======================================================================
  | LANGUAGE HOOKS
@@ -52,6 +27,7 @@ class LanguageHooks
 {
     #[Filter(
         'locale',
+        11,
         registerIf: static function (): bool {
             return !is_admin();
         },
@@ -74,14 +50,17 @@ class HTTPHooks
         registerIf: static function (): bool {
             return !SharedUtils::isDevelopment() && !SharedUtils::isWPCLI();
         },
-        executeIf: static function (WPLokerBJMBootstrap $bootstrap, string $pluginPath): bool {
-            return $pluginPath === $bootstrap->nameMUpluginFile;
+        executeIf: static function (WPLokerBJMBootstrap $bootstrap, string $pluginPath, WPHooksContainerRegistry $registry): bool {
+            $result = $pluginPath === $bootstrap->nameMUpluginFile;
+            try {
+                return $result;
+            } finally {
+                if ($result) $registry->unregisterByCallable([__CLASS__, 'setRemoteAddr']);
+            }
         }
     )]
-    public function setRemoteAddr($pluginPath): void
+    public function setRemoteAddr(string $pluginPath): void
     {
-        \do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, [$this, __FUNCTION__]);
-
         if (isset($_SERVER['HTTP_CF_CONNECTING_IP'])) {
             $_SERVER['REMOTE_ADDR'] = $_SERVER['HTTP_CF_CONNECTING_IP'];
             return;

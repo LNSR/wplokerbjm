@@ -39,21 +39,18 @@ final class GraphQLHeadersPolicy
         11,
         deferRegister: true,
         tag: ['graphql'],
+        once: true,
         registerIf: static function (): bool {
             return !\is_admin();
         },
-        once: true,
-        onUnregisterDo: static function (): void {
+        onUnregisterDo: static function () {
             /**
              * remove WPGraphQL author hooks and inbuit core nocache Headers which force 'no-store'
              * @see Results::init
              * @see MaxAge::init
              * @see Router::get_response_headers
              */
-            \remove_all_filters('graphql_response_headers_to_send', \PHP_INT_MAX);
-            if (!\is_user_logged_in()) return;
-            do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CALLABLE, [__CLASS__, 'disableGraphQLNocacheHeader']);
-            do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CALLABLE, [__CLASS__, 'applyCachePolicy']);
+            \remove_all_filters('graphql_response_headers_to_send');
         }
     )]
     public function modifyHeaderGraphQL(array $headers): array
@@ -90,37 +87,10 @@ final class GraphQLHeadersPolicy
         if (!is_user_logged_in()) return $headers;
         $headers['Logged-In'] = 'true';
         $headers['X-WP-Nonce'] = \graphql_get_nonce();
-
         return $headers;
     }
 
-    #[Filter(
-        'graphql_send_nocache_headers',
-        11,
-        once: true,
-        deferRegister: true,
-        onUnregisterDo: static function (): void {
-            /**
-             *@see Router::get_response_headers
-             */
-            \remove_all_filters('graphql_send_nocache_headers');
-        }
-    )]
-    public function disableGraphQLNocacheHeader(): bool
-    {
-        return false;
-    }
-
-    #[Filter(
-        'nocache_headers',
-        9,
-        deferRegister: true,
-        once: true,
-        onUnregisterDo: static function (): void {
-            \remove_all_filters('nocache_headers');
-        }
-    )]
-    public function applyCachePolicy(array $headers): array
+    private function applyCachePolicy(array $headers): array
     {
         $loggedIn = is_user_logged_in();
         $isDev = SharedUtils::isDevelopment();
@@ -134,12 +104,17 @@ final class GraphQLHeadersPolicy
 
     private function removeDuplicateValues(string $key): string
     {
-        return $key
-        |> (static fn($v) => explode(', ', $v))
-        |> (static fn($v) => array_map('trim', $v))
-        |> array_filter(...)
-        |> array_unique(...)
-        |> (static fn($v) => implode(', ', $v));
+        return implode(
+            ',',
+            array_unique(
+                array_filter(
+                    array_map(
+                        'trim',
+                        explode(',', $key)
+                    )
+                )
+            )
+        );
     }
 
     private function allowedOrigins(): array

@@ -85,7 +85,21 @@ class RankMathHeadService
         $headless = new \RankMath\Rest\Headless();
         $request = new \WP_REST_Request('GET', '/rankmath/v1/getHead');
         $request->set_param('url', $url);
-        $response = $headless->get_head($request);
+
+        // Rank Math's headless handler overwrites $_SERVER['REQUEST_URI'] with
+        // a synthetic URI and never restores it. Left in place, every later
+        // component (logging, locale, redirects) sees the wrong request.
+        $originalRequestUri = $_SERVER['REQUEST_URI'] ?? null;
+
+        try {
+            $response = $headless->get_head($request);
+        } finally {
+            if ($originalRequestUri === null) {
+                unset($_SERVER['REQUEST_URI']);
+            } else {
+                $_SERVER['REQUEST_URI'] = $originalRequestUri;
+            }
+        }
 
         if (is_wp_error($response)) {
             Logger::error('GraphQL', 'REST handler error: ' . $response->get_error_message());

@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace WPLokerBJM\Core\Container\Attributes;
 
 use Attribute;
-use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleClassHookMetadata;
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{DeferredRegistrationInfoDTO, LiveRegistrationInfoDTO, LiveUnregistrationInfoDTO};
+use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
+use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\HookLoggerInterface;
+use WPLokerBJM\Core\Container\Support\WPHooks\Trait\HandlerEntryTrait;
 use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
 
 /**
@@ -27,7 +31,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  *   until the hook actually fires. Supports tags, deferred activation and the
  *   batch activation/unregistration APIs.
  * - `WPHooksInstanceRegistry(secondary registry)` — **runtime instances**, normally anonymous
- *   classes extending {@see ModuleClassHookMetadata}. The handler keeps only a
+ *   classes extending {@see ModuleHookMetadata}. The handler keeps only a
  *   `WeakReference` to the live instance; when that instance is garbage
  *   collected the handler becomes inert and detaches itself. Supports tags,
  *   deferred activation and owner-scoped selectors.
@@ -43,7 +47,9 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * declaring class, so `self::`, private constants and private static helpers of
  * that class are reachable.
  *
- * - Closure is internally cached, static `$variables` persist across all execution cycles
+ * - Static variables inside the closure persist across all invocation cycles unless hook registration is retired, good for case like execution count limiter that `once` couldn't provide.
+ * - Both registries fork every attribute param closure per registration, so sibling instances/registrations get independent static storage while each registration keeps its state across fires/invocations/dispatch.
+ * - First Class Callable aren't cacheable and will throw(VarExporter dependency Limitation).
  *
  * Closures execute in three very different moments:
  *
@@ -59,6 +65,22 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * default, then throw. A parameter typed with a non-class type (`string`,
  * `int`, `array`, …) and no default is therefore unresolvable.
  *
+ * **Container lifetime is owned upstream.** This is a PSR-11 `get()` lookup,
+ * not WPHooks instantiation:
+ *
+ * - default project `DI\autowire(...)` entries are shared/singleton per
+ *   container; `->lazy()` remains one lazy target, not one instance per fire;
+ * - WPHooks never calls PHP-DI `make()` and never snapshots or caches
+ *   dependencies itself;
+ * - a custom container whose `get()` is transient is respected as-is;
+ * - there is no first-class project container scope. WPHooks owner scope is
+ *   hook-registration lifetime, **not** DI service lifetime.
+ *
+ * A typed closure parameter can therefore be shared even when the hook is
+ * short-lived, deferred, or owned by an instance. Pass per-fire/request state
+ * as a hook argument instead of assuming a transient lookup. See
+ * `backend/concepts/container-lifetimes.md`.
+ *
  * **InstanceRegistry contract:** every owner parameter on an instance-registry
  * closure MUST be declared `?self`. The owner lives behind a `WeakReference`
  * and may already be gone (or be mid-teardown) when a deferred gate,
@@ -66,7 +88,8 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * parameters are rejected at registration time with
  * {@see \WPLokerBJM\Core\Container\Support\WPHooks\Exceptions\NonNullableSelfParameterException},
  * and `self` is never fabricated from the container on the instance path.
- * Container-backed closures keep the documented `self` → container fallback.
+ * When a live owner exists it wins for `self`/`static`; container fallback is
+ * only for registrations with no live owner (the container path).
  *
  * ---------------------------------------------------------------------------
  * ## Scanning rules
@@ -118,8 +141,9 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * - **Closures cannot capture `$this`.** Use a container service, or the
  *   instance registry, when instance state is required.
  * - **A deferred entry that nothing activates never registers**, silently.
- * - **Scan-time work is boot-time work**: `hook`/`tag`/`deferRegisterUntilHook`
- *   closures run on every cold boot (and during cache generation).
+ * - **Registration-time work is boot-time work**: `hook`/`tag`/
+ *   `deferRegisterUntilHook` closures run on every cold boot during
+ *   registration. Keep them deterministic.
  *
  * Required PHP: >= 8.5.
  *
@@ -127,9 +151,10 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * ! plugin registers its own hooks.
  *
  * @see WPHooksScanner
+ * @see HookLoggerInterface
  * @see \WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry
  * @see \WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksInstanceRegistry
- * @see ModuleClassHookMetadata
+ * @see ModuleHookMetadata
  *
  * @template TParams
  */
@@ -145,8 +170,9 @@ abstract class BaseHookAttribute
      *   exist yet.
      * * It must return a non-empty string. `null`, `''` or a non-string aborts
      *   that single registration with a warning (no exception, boot continues).
-     * ! Because it runs during boot/cache generation the result is baked into
-     * ! the hook cache: keep it deterministic (no request, user or DB state).
+     * ! The raw closure and its callable plan are retained in registration
+     * ! metadata/cache and resolved per registration: keep it deterministic
+     * ! (no request, user or DB state).
      *
      * @param int $priority Standard WordPress priority. Default 10.
      * ! `PHP_INT_MIN` is used internally for deferred-activation listeners;
@@ -162,7 +188,7 @@ abstract class BaseHookAttribute
      * ! WordPress passes *at most* this many args — declaring more arguments
      * ! than the hook provides yields missing/`null` values, not an error.
      *
-     * @param (\Closure(TParams...): bool)|null $executeIf Dispatch-time guard.
+     * @param (\Closure(TParams...): bool)|null $executeIf dispatch-time guard, happens during do_action/apply_filters.
      * * Return `true` to run the handler, `false` to skip it.
      * * Parameter resolution order:
      *   1. a hook argument whose **name** matches the closure parameter name;
@@ -177,6 +203,7 @@ abstract class BaseHookAttribute
      * * A `variadic` gate parameter whose name equals the handler's variadic
      *   parameter receives the whole remainder bucket (splatted).
      * * Must return `bool`; a non-bool result is a `RuntimeException`.
+     * * Forwarded hook arguments are passed by reference to the gate, so the gate *can* mutate the forwarded hook arguments when param is marked with **&** (USE WITH CAUTION).
      *
      * **Failure semantics — the important part:**
      * * gate returns `false` → handler skipped. With `once: true` the hook is
@@ -186,7 +213,9 @@ abstract class BaseHookAttribute
      *   through, actions are no-ops, and an ERROR is logged. A gate failure
      *   never falls through as `true`; with `once: true` the hook is consumed
      *   anyway, so that gate is never retried.
-     *
+     * ! Removing its own live registration during this gate evaluation will be scheduled at @see QueuedHooksCleaner.
+     * * Keep side effect predictable and minimal, side effect for its own hook registration management it's intended.
+     * 
      * ! Property-hook limitation: for a `get`-hooked property the callable is
      * ! produced lazily. To learn its parameter names the scanner would have to
      * ! read the property — running the getter (side effects, eager service
@@ -196,22 +225,23 @@ abstract class BaseHookAttribute
      * ! time — which may differ from the callable actually registered for
      * ! another attribute on the same property. Do not rely on hook-argument
      * ! injection for property hooks; prefer container-resolvable or
-     * ! zero-parameter gates there.
+     * ! zero-parameter gates there. But for InstanceRegistry the getter backed property need to be initialized first
      *
-     * @param (\Closure(TParams...): bool)|null $registerIf Registration gate.
+     * @param (\Closure(TParams...): bool)|null $registerIf Registration gate, simply add_action/add_filter wrapper with condition.
      * * Return `true` to attach the hook, `false` to skip it.
      * * Non-deferred entries are evaluated once, at registration time.
      * * Deferred entries (`deferRegister` / `deferRegisterUntilHook`) are
      *   **not** gated during the scan: the gate runs at activation, and again
      *   on every activation attempt.
-     * * Parameters resolve from the DI container only. There are no hook
+     * * Parameters resolve from the DI container or owner via '?self'. There are no hook
      *   arguments at registration/activation time, so a parameter named like a
      *   hook argument will **not** receive it (it will throw unless it is
-     *   container-resolvable or has a default).
+     *   container-resolvable, have owner(`?self`) or has a default).
      * * A non-bool result is treated as `false`.
-     * ! A `false` gate is silent apart from a warning log — the hook simply
-     * ! does not exist.
-     *
+     * ! A `false` gate is silent apart from a warning log — the hook simply does not exist.
+     * ! Removing deferred registration during this gate evaluation won't cancel registration transition to active when succeed.
+     * * Keep side effect predictable and minimal, side effect for its own hook registration management it's intended.
+     * 
      * @param (\Closure(TParams...): array)|array $tag Tag(s) used by the
      *        activation / unregistration APIs (`activateDeferredByTags`,
      *        `activateDeferredByTagPattern`, `unregisterByTags`,
@@ -247,29 +277,17 @@ abstract class BaseHookAttribute
      * * If the trigger already fired (`did_action($triggerHook) >= 1 || did_filter($triggerHook) >= 1`) the entry is activated immediately.
      * ! The trigger is resolved **once**, at registration
      * ! A trigger that never fires leaves the entry deferred forever, silently.
+     * ! Subject to deferRegister mechanism, earlier activation via manual deferred activation api before trigger hook fire will evaluate `registerIf`.
+     * ! Scheduler/listener can be removed alongside deferred registration via `unregisterDeferredBy*()` or `unregisterDeferredBy*InLiveInstance()` methods depending on registry path.
      *
-     * @param bool $deferRegister Hold the registration in the deferred pool
-     *        until it is activated explicitly (`activateDeferredByHook`,
-     *        `activateDeferredByClass`, `activateDeferredByCallable`,
-     *        `activateDeferredByTags`, `activateDeferredByNamespace`,
-     *        `activateDeferredByHookPattern`, `activateDeferredByTagPattern`).
+     * @param bool $deferRegister Hold the registration in the deferred pool until it is activated explicitly `activateDeferredBy*()`
      * * Forced to `true` whenever `$deferRegisterUntilHook` is set.
-     * * `registerIf` is re-evaluated at activation time (not only at
-     *   registration time).
-     * * Runtime path: activated through the owner-scoped
-     *   `activateDeferredByHookInLiveInstance()`,
-     *   `activateDeferredByHookPatternInLiveInstance()`,
-     *   `activateDeferredByTagsInLiveInstance()`,
-     *   `activateDeferredByTagPatternInLiveInstance()`,
-     *   `activateDeferredByCallableInLiveInstance()`, or
-     *   `activateDeferredByClassInLiveInstance()` family (or automatically
-     *   when `$deferRegisterUntilHook` is also set).
-     * ! A deferred entry that nothing activates never registers; no warning is
-     * ! emitted.
+     * * `registerIf` is re-evaluated at activation time (not only at registration time).
+     * * Runtime path: activated through the owner-scoped `activateDeferredBy*InLiveInstance()`
+     * ! A deferred entry that nothing activates never registers; no warning is emitted.
      *
-     * @param bool $once Consume the registration on first dispatch.
-     * * Consumed on **any** dispatch attempt: gate `false`, gate error, handler
-     *   exception — all consume. A once-hook is never retried.
+     * @param bool $once Consume the registration on first invoker/hook dispatch.
+     * * Consumed on **any** dispatch attempt: gate `false`, gate error, handler exception — all consume. A once-hook is never retried.
      * * The invoker becomes logically inert immediately (internal `consumed`
      *   flag), while the **physical** `remove_action()` may be deferred to a
      *   temporary `all` hook. This avoids corrupting `WP_Hook`'s iteration when
@@ -280,20 +298,15 @@ abstract class BaseHookAttribute
      * * For deferred entries the counter starts at **activation**, not at
      *   declaration.
      * 
-     * @param (\Closure(TParams...): void)|null $onUnregisterDo Cleanup side effect for live wordpress registration:
-     * !        fired once when the invoker object is released (its PHP
-     * !       `__destruct()`): after an explicit unregister, or its removal is flushed out of `$wp_filter`.
-     * * **No hook arguments**: parameters resolve from the DI container, then
-     *   defaults — exactly like `$registerIf`.
-     * * Resolution is lazy and both resolution and execution are guarded: a
-     *   broken cleanup closure is logged and never aborts registration or the
-     *   destructor.
-     * * Deferred entries activate at activation time, failed registerIf gate for InstanceRegistry will never activate it
+     * @param (\Closure(TParams...): void)|null $onUnregisterDo Cleanup side effect for live wordpress registration or attached registration to $wp_filter:
+     * ! Fired once when @see HookInvoker::__destruct() runs, or after an explicit successful unregister @see HandlerEntryTrait::unregister(), or its removal is flushed out of `$wp_filter`.
+     * * **No hook arguments**: parameters resolve from the DI container, then defaults — exactly like other Closure params except `$executeIf`.
+     * * Resolution is lazy and both resolution and execution are guarded: a broken cleanup closure is logged and never aborts registration or the destructor.
+     * * Deferred registration: its unregistration doesn't count (only for live `$wp_filter` registration).
      * * If registered on hook `shutdown`, it's noop, registry internally guard using this condition.
-     * ! The instance registry binds the cleanup to the invoker, not the owner:
-     * ! if the owner dies first the chain event command cleanup still runs from the invoker's
-     * ! destructor.
-     * ! This assume no application smell code mutate global $wp_filter directly
+     * ! The instance registry binds the cleanup to the invoker/entry, not the owner:
+     * ! if the owner dies first the chain event command cleanup still runs from the registry entry @see HandlerEntryTrait::__destruct or @see ModuleHookMetadata::__destruct.
+     * ! Some 3rd party plugins that touch global `$wp_filter` potentially could retain refcount of invoker, manual remove_all_*() won't guarantee OnUnregisterDo could run deterministically.
      * 
      * @param (\Closure(DeferredRegistrationInfoDTO|TParams...): void)|null $debugDeferredRegistration
      *   Observability probe for the deferred-pool lifecycle. Invoked with {@see DeferredRegistrationInfoDTO}
@@ -305,12 +318,13 @@ abstract class BaseHookAttribute
      * * The DTO is transient: the framework keeps no reference. Call
      *   `$dto->toArray()` if you need to retain the snapshot.
      * * Parameters resolve from the DTO (by type), `self`/the live owner,
-     *   then the DI container, then defaults. `LoggerInterface` works when
-     *   the application binds it upstream — the hook system ships no logger
-     *   binding of its own.
-     * ! `self` injection may **construct the service** when it is resolved
-     * ! from the container. Prefer `?self` (null before an owner exists) or
-     * ! pass the values you actually need.
+     *   then the DI container, then defaults. `HookLoggerInterface` is bound by
+     *   the hook system DI definition (`SharedLoggerAdapter` by default);
+     *   `NullHookLogger` is the standalone/test default. Other logger
+     *   interfaces work only when the application binds them upstream.
+     * ! When no live owner exists (container-path registration), `self`/`static`
+     * ! may **construct the service** through the container. Prefer `?self`
+     * ! (null before an owner exists) or pass the values you actually need.
      * * Never invoked from PHP destructors; release events come from explicit
      *   release paths only.
      * * A throwing probe is logged and never interrupts the hook lifecycle.
@@ -324,7 +338,7 @@ abstract class BaseHookAttribute
      * * Executed synchronously on the dispatch path: keep it cheap, and never
      *   dispatch the same hook from inside the probe.
      * 
-     * @param (\Closure(LiveUnregistrationInfoDTO|TParams..): void)|null $debugLiveUnregistration
+     * @param (\Closure(LiveUnregistrationInfoDTO|TParams...): void)|null $debugLiveUnregistration
      *   Observability probe for the unregistration/lifecycle side of a live
      *   registration. Invoked with {@see LiveUnregistrationInfoDTO}
      *   on `unregister_requested`, `unregistered`, `unregister_failed`,
@@ -348,7 +362,7 @@ abstract class BaseHookAttribute
         public readonly ?\Closure $registerIf = null,
         public readonly array|\Closure $tag = [],
         public readonly string|\Closure|null $deferRegisterUntilHook = null,
-        public bool $deferRegister = false,
+        public protected(set) bool $deferRegister = false,
         public readonly bool $once = false,
         public readonly ?\Closure $onUnregisterDo = null,
         public readonly ?\Closure $debugDeferredRegistration = null,

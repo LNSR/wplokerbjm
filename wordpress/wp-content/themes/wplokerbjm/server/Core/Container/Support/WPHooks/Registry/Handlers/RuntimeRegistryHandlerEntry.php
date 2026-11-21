@@ -6,6 +6,7 @@ namespace WPLokerBJM\Core\Container\Support\WPHooks\Registry\Handlers;
 
 use WeakReference;
 use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registrations\HookKey;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registrations\InstanceHookMetadata;
@@ -40,6 +41,9 @@ final class RuntimeRegistryHandlerEntry
 {
     /** @use HandlerEntryTrait<RuntimeHandlerEntry> */
     use HandlerEntryTrait;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
+
     /**
      * @param RuntimeHandlerEntry['hook'] $hook
      * @param RuntimeHandlerEntry['handler'] $handler
@@ -73,9 +77,13 @@ final class RuntimeRegistryHandlerEntry
         public readonly array $onUnregisterDoParams,
         public readonly HookKey $hookKey,
         public readonly ?WeakReference $owner = null,
+        public readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
         $this->handler = $handler;
         $this->invokerLabel = $handler->label;
+        if (self::$shutdownFunctionRegistered) return;
+        register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
     }
 
     public function toDeferredEntryDTO(): DeferredHookEntryHandler
@@ -99,7 +107,8 @@ final class RuntimeRegistryHandlerEntry
             onUnregisterDo: $entry->onUnregisterDo,
             onUnregisterDoParams: $entry->onUnregisterDoParams,
             hookKey: $entry->key,
-            owner: $entry->instance
+            owner: $entry->instance,
+            logger: $entry->logger,
         );
     }
 }

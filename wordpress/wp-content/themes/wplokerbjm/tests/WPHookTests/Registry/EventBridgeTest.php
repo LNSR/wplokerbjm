@@ -37,22 +37,24 @@ final class EventBridgeTest extends WplokerbjmTestCase
         $planProvider = new WPHookPlanProvider($container);
         $targetResolver = new ContainerRegistryHookTargetResolver();
         $entriesIndexer = new EntriesIndexer();
+        $cleaner = new QueuedHooksCleaner();
         $deferredManager = new ContainerRegistryDeferredHookManager($planProvider, $targetResolver, $entriesIndexer);
         $registry = new WPHooksContainerRegistry(
             $container,
-            [],
+            $this->scannerReturning([], $planProvider),
             $planProvider,
             $deferredManager,
             $targetResolver,
-            $this->queuedHooksCleaner = new QueuedHooksCleaner(),
+            $this->queuedHooksCleaner = $cleaner,
             $entriesIndexer,
         );
 
         $registerAll = \Closure::bind(
-            static fn(WPHooksContainerRegistry $r, array $registrations): mixed => $r->registerAll($registrations),
+            static fn(WPHooksContainerRegistry $r, array $registrations) => $r->registerAll($registrations),
             null,
             WPHooksContainerRegistry::class,
         );
+
         $registerAll($registry, [[
             'class' => self::class,
             'method' => 'deferredBridgeTarget',
@@ -64,7 +66,8 @@ final class EventBridgeTest extends WplokerbjmTestCase
         ]]);
 
         $registry->initialize();
-        $registry->initialize(); // idempotent boot — no duplicate listeners
+        $registry->initEventBridge();
+        $registry->initEventBridge(); // idempotent
 
         foreach (\array_keys(WPHooksContainerRegistry::EVENT_BRIDGE_HOOKS) as $bridgeHook) {
             self::assertCount(
@@ -106,7 +109,7 @@ final class EventBridgeTest extends WplokerbjmTestCase
         $provider = new WPHookPlanProvider($container);
 
         $registry = new WPHooksInstanceRegistry(
-            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver(), new EntriesIndexer()),
+            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver()),
             $provider,
             $this->queuedHooksCleaner = new QueuedHooksCleaner(),
             new InstanceRegistryRuntimeHookResolver(),
@@ -153,7 +156,7 @@ final class EventBridgeTest extends WplokerbjmTestCase
         $provider = new WPHookPlanProvider($container);
 
         $registry = new WPHooksInstanceRegistry(
-            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver(), new EntriesIndexer()),
+            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver()),
             $provider,
             $this->queuedHooksCleaner = new QueuedHooksCleaner(),
             new InstanceRegistryRuntimeHookResolver(),
@@ -206,7 +209,7 @@ final class EventBridgeTest extends WplokerbjmTestCase
         $provider = new WPHookPlanProvider($container);
 
         $registry = new WPHooksInstanceRegistry(
-            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver(), new EntriesIndexer()),
+            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver()),
             $provider,
             $this->queuedHooksCleaner = new QueuedHooksCleaner(),
             new InstanceRegistryRuntimeHookResolver(),
@@ -283,7 +286,7 @@ final class EventBridgeTest extends WplokerbjmTestCase
         $provider = new WPHookPlanProvider($container);
 
         $registry = new WPHooksInstanceRegistry(
-            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver(), new EntriesIndexer()),
+            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver()),
             $provider,
             $this->queuedHooksCleaner = new QueuedHooksCleaner(),
             new InstanceRegistryRuntimeHookResolver(),
@@ -372,7 +375,7 @@ final class EventBridgeTest extends WplokerbjmTestCase
         $provider = new WPHookPlanProvider($container);
 
         $registry = new WPHooksInstanceRegistry(
-            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver(), new EntriesIndexer()),
+            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver()),
             $provider,
             $this->queuedHooksCleaner = new QueuedHooksCleaner(),
             new InstanceRegistryRuntimeHookResolver(),
