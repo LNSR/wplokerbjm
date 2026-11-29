@@ -10,6 +10,7 @@ use ReflectionClass;
 use ReflectionFunction;
 use ReflectionProperty;
 use WPLokerBJM\Core\Container\Support\WPHooks\Indexers\EntriesIndexer;
+use WPLokerBJM\Core\Container\Support\WPHooks\Debug\RemovalTrace;
 use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use Psr\Container\ContainerInterface;
@@ -109,14 +110,14 @@ class WPHooksContainerRegistry
     protected array $handlers = [];
 
     /**
-     * @var \WeakMap<HookInvoker, \WeakReference<ContainerRegistryHandlerEntry>>
+     * @var \WeakMap<HookInvoker, WeakReference<ContainerRegistryHandlerEntry>>
      */
     protected \WeakMap $entriesByInvokers;
 
     public private(set) bool $initialized = false;
     private bool $bridgeInitialized = false;
-    /** @var \WeakReference<self> */
-    private \WeakReference $self;
+    /** @var WeakReference<static> */
+    protected WeakReference $self;
 
 
     /**
@@ -133,13 +134,14 @@ class WPHooksContainerRegistry
         private WPHookPlanProvider $planProvider,
         private ContainerRegistryDeferredHookManager $containerRegistryDeferredHookManager,
         private ContainerRegistryHookTargetResolver $resolverTarget = new ContainerRegistryHookTargetResolver(),
-        private QueuedHooksCleaner $queuedHooksCleaner = new QueuedHooksCleaner(),
+        private ?QueuedHooksCleaner $queuedHooksCleaner = null,
         private EntriesIndexer $entriesIndexer = new EntriesIndexer(),
         private readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
         $this->entriesByInvokers = new \WeakMap();
+        $this->queuedHooksCleaner ??= new QueuedHooksCleaner($logger);
         $this->planProvider ??= new WPHookPlanProvider($container);
-        $this->self = \WeakReference::create($this);
+        $this->self = WeakReference::create($this);
     }
 
     /**
@@ -148,7 +150,7 @@ class WPHooksContainerRegistry
      * Idempotent; {@see removeEventBridge()} clears the flag so the bridge can
      * be re-registered. Array callables keep every listener removable.
      *
-     * @internal For internal test only, for production register via scanner itself(container should has this class as service)
+     * @internal For internal test only, for production register via scanner itself(container naturally should have this class as service)
      * !Registering via this method couples this class refCount to global $wp_filter
      * @private
      */
@@ -511,8 +513,7 @@ class WPHooksContainerRegistry
             if ($entry === null) {
                 continue;
             }
-            $this->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-            unset($this->handlers[$uniqueKey]);
+            $entry->releaseFromPool();
             $count++;
         }
         return $count;
@@ -533,8 +534,7 @@ class WPHooksContainerRegistry
             if ($entry === null) {
                 continue;
             }
-            $this->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-            unset($this->handlers[$uniqueKey]);
+            $entry->releaseFromPool();
             $count++;
         }
         return $count;
@@ -556,8 +556,7 @@ class WPHooksContainerRegistry
             if ($entry === null) {
                 continue;
             }
-            $this->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-            unset($this->handlers[$uniqueKey]);
+            $entry->releaseFromPool();
             $count++;
         }
         return $count;
@@ -582,8 +581,7 @@ class WPHooksContainerRegistry
             if ($entry === null) {
                 continue;
             }
-            $this->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-            unset($this->handlers[$uniqueKey]);
+            $entry->releaseFromPool();
             $count++;
         }
         return $count;
@@ -617,8 +615,7 @@ class WPHooksContainerRegistry
                     continue;
                 }
                 $entry = $this->handlers[$key];
-                $this->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-                unset($this->handlers[$key]);
+                $entry->releaseFromPool();
                 $count++;
             }
         }
@@ -650,8 +647,7 @@ class WPHooksContainerRegistry
                 if ($entry === null) {
                     continue;
                 }
-                $this->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-                unset($this->handlers[$uniqueKey]);
+                $entry->releaseFromPool();
                 $count++;
             }
         }
@@ -688,8 +684,7 @@ class WPHooksContainerRegistry
                 if (!HookPattern::matchesAny($entry->tags, $patterns)) {
                     continue;
                 }
-                $this->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-                unset($this->handlers[$uniqueKey]);
+                $entry->releaseFromPool();
                 $count++;
             }
         }
@@ -715,7 +710,7 @@ class WPHooksContainerRegistry
                     return false;
                 }
                 $entry = $self->handlers[$uniqueKey] = ContainerRegistryHandlerEntry::fromDeferredEntry($data);
-                $weakRef = \WeakReference::create($entry);
+                $weakRef = WeakReference::create($entry);
                 $self->entriesByInvokers[$data->handler] = $weakRef;
                 $self->entriesIndexer->setIndexes($entry);
                 $entry->setOnEntryRemovalCallback($self->entryRemovalCommand);
@@ -747,10 +742,12 @@ class WPHooksContainerRegistry
                 $key = $entry->toUniqueKey();
 
                 if ($invokerDied) {
-                    $self->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-                    unset($self->handlers[$key]);
-                    unset($self->entriesByInvokers[$invoker]);
-                    SharedUtils::isDevelopment() && $self->logger->debug(__METHOD__, "Unregistration via invoker destruction: {$entry->invokerLabel}");
+                    $entry->releaseFromPool();
+                    if (SharedUtils::isDevelopment()) {
+                        $self->logger->debug(__METHOD__, "Unregistration via invoker destruction: {$entry->invokerLabel}", [
+                            'removalTrace' => RemovalTrace::capture(),
+                        ]);
+                    }
                     return;
                 };
 
@@ -768,9 +765,7 @@ class WPHooksContainerRegistry
                  * safely linger in $wp_filter until the next invoker order or beginning hook(all).
                  * @link https://core.trac.wordpress.org/ticket/64653
                  */
-                $self->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-                unset($self->entriesByInvokers[$invoker]);
-                unset($self->handlers[$key]);
+                $entry->releaseFromPool();
             };
         }
     }
@@ -779,14 +774,18 @@ class WPHooksContainerRegistry
     private ?\Closure $entryRemovalCommand = null {
         get {
             if ($this->entryRemovalCommand !== null) return $this->entryRemovalCommand;
-            $entriesIndexerRef = WeakReference::create($this->entriesIndexer);
             $cleaner = $this->queuedHooksCleaner;
             $logger = $this->logger;
-            return $this->entryRemovalCommand = static function (ContainerRegistryHandlerEntry $entry) use ($entriesIndexerRef, $cleaner, $logger): void {
+            $selfRef = $this->self;
+            return $this->entryRemovalCommand = static function (ContainerRegistryHandlerEntry $entry) use ($selfRef, $cleaner, $logger): void {
+                $self = $selfRef->get();
                 SharedUtils::isDevelopment() && $logger->debug(__METHOD__, "Removing entry and its indexes: " . $entry->invokerLabel);
-                $entriesIndexerRef->get()?->removeIndexes($entry);
-                if (!$entry->registered) return;
-                $cleaner->scheduleCleanUpCallback($entry);
+                $self?->entriesIndexer->removeIndexes($entry); // ignore indexes removal during shutdown teardown
+                $handler = $entry->handler;
+                if ($entry->registered) $cleaner->scheduleCleanUpCallback($entry);
+                if ($self === null) return;
+                unset($self->handlers[$entry->toUniqueKey()]);
+                if ($handler !== null) unset($self->entriesByInvokers[$handler]);
             };
         }
     }

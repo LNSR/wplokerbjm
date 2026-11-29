@@ -41,6 +41,9 @@ final class RuntimeRegistryHandlerEntry
 {
     /** @use HandlerEntryTrait<RuntimeHandlerEntry> */
     use HandlerEntryTrait;
+    private static bool $shutdownPhase = false;
+    private static bool $shutdownFunctionRegistered = false;
+
     /**
      * @param RuntimeHandlerEntry['hook'] $hook
      * @param RuntimeHandlerEntry['handler'] $handler
@@ -78,6 +81,9 @@ final class RuntimeRegistryHandlerEntry
     ) {
         $this->handler = $handler;
         $this->invokerLabel = $handler->label;
+        if (self::$shutdownFunctionRegistered) return;
+        register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
     }
 
     public function toDeferredEntryDTO(): DeferredHookEntryHandler

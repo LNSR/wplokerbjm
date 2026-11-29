@@ -36,14 +36,14 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers\
  * @phpstan-import-type ActivateRuntimeEntry from WPHooksInstanceRegistry
  * @template TKey
  * @phpstan-type IndexedHandler array<TKey, DeferredHookEntryHandler>
- *
+ * @phpstan-type ActivationCommand \Closure(string, ActivateEntry&ActivateRuntimeEntry, ?object): ?int
  * @internal
  */
 trait DeferredHooksTrait
 {
     /** @var \WeakReference<static> */
     private \WeakReference $self;
-    
+
     /**
      * Get one deferred entry. Instance managers pass their owner; container
      * managers pass null and use their flat pool.
@@ -211,6 +211,23 @@ trait DeferredHooksTrait
             }
             $this->deferredRemove($key, $owner);
             $this->emitDeferredSnapshot($entry, DeferredDebugPhase::Released);
+        }
+    }
+
+    /** @var ?ActivationCommand */
+    private ?\Closure $activationCommand = null {
+        get {
+            if ($this->activationCommand !== null) return $this->activationCommand;
+            $self = $this->self;
+            return $this->activationCommand = static function (string $key, \Closure $activateEntry, ?object $owner) use ($self): ?int {
+                $manager = $self->get();
+                return $manager?->activateMatchingDeferredEntries(
+                    [$key],
+                    $activateEntry,
+                    DeferredActivationSource::Scheduler,
+                    $owner,
+                ) ?? null;
+            };
         }
     }
 

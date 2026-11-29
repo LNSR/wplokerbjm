@@ -106,6 +106,7 @@ abstract class ModuleHookMetadata
      */
     public function __destruct()
     {
+        // formality, internal code WeakMap drop entries that automatically trigger unregistration via __destruct.
         \do_action(WPHooksInstanceRegistry::UNREGISTER_HOOKS, $this);
 
         if (!\is_callable($this)) return;

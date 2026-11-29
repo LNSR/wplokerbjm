@@ -32,7 +32,8 @@ final class Rankmath implements PluginConfigInterface
 	#[Action('rank_math/loaded', once: true)]
 	private function boot(): void
 	{
-		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, self::class);
+		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_TAGS, ['rank_math']);
+		\do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
 	}
 
 	/**

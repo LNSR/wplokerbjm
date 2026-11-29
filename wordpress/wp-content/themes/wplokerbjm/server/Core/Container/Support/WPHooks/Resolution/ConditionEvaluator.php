@@ -19,6 +19,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullH
 final class ConditionEvaluator
 {
     private static bool $shutdownPhase = false;
+    private static $shutdownRegistered = false;
     /** @var \WeakReference<self> */
     private readonly \WeakReference $self;
     public function __construct(
@@ -26,11 +27,9 @@ final class ConditionEvaluator
         private readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
         $this->self = \WeakReference::create($this);
-        static $shutdownRegistered = false;
-        if ($shutdownRegistered) return;
-        $shutdownRegistered = true;
-
+        if (self::$shutdownRegistered) return;
         \register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownRegistered = true;
     }
 
     /**
@@ -61,6 +60,12 @@ final class ConditionEvaluator
         if (!is_string($name)) {
             throw new RuntimeException(
                 'Hook name for ' . $label . ' must return string, got ' . get_debug_type($name)
+            );
+        }
+
+        if ($name === '') {
+            throw new RuntimeException(
+                'Hook name for ' . $label . ' cannot be empty'
             );
         }
 

@@ -44,7 +44,8 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * declaring class, so `self::`, private constants and private static helpers of
  * that class are reachable.
  *
- * - Closure is internally cached, static `$variables` persist across all execution cycles
+ * - Closure is internally memoized, so static `$variables` persist across all invocation cycles, good for case like execution count limiter that `once` couldn't provide.
+ * - First Class Callable aren't cacheable and will throw(VarExporter dependency Limitation).
  *
  * Closures execute in three very different moments:
  *
@@ -183,7 +184,7 @@ abstract class BaseHookAttribute
      * ! WordPress passes *at most* this many args — declaring more arguments
      * ! than the hook provides yields missing/`null` values, not an error.
      *
-     * @param (\Closure(TParams...): bool)|null $executeIf Dispatch-time guard.
+     * @param (\Closure(TParams...): bool)|null $executeIf dispatch-time guard, happens during do_action/apply_filters.
      * * Return `true` to run the handler, `false` to skip it.
      * * Parameter resolution order:
      *   1. a hook argument whose **name** matches the closure parameter name;
@@ -217,18 +218,18 @@ abstract class BaseHookAttribute
      * ! time — which may differ from the callable actually registered for
      * ! another attribute on the same property. Do not rely on hook-argument
      * ! injection for property hooks; prefer container-resolvable or
-     * ! zero-parameter gates there.
+     * ! zero-parameter gates there. But for InstanceRegistry the getter backed property need to be initialized first
      *
-     * @param (\Closure(TParams...): bool)|null $registerIf Registration gate.
+     * @param (\Closure(TParams...): bool)|null $registerIf Registration gate, simply add_action/add_filter wrapper with condition.
      * * Return `true` to attach the hook, `false` to skip it.
      * * Non-deferred entries are evaluated once, at registration time.
      * * Deferred entries (`deferRegister` / `deferRegisterUntilHook`) are
      *   **not** gated during the scan: the gate runs at activation, and again
      *   on every activation attempt.
-     * * Parameters resolve from the DI container only. There are no hook
+     * * Parameters resolve from the DI container or owner via '?self'. There are no hook
      *   arguments at registration/activation time, so a parameter named like a
      *   hook argument will **not** receive it (it will throw unless it is
-     *   container-resolvable or has a default).
+     *   container-resolvable, have owner(`?self`) or has a default).
      * * A non-bool result is treated as `false`.
      * ! A `false` gate is silent apart from a warning log — the hook simply
      * ! does not exist.
@@ -370,7 +371,7 @@ abstract class BaseHookAttribute
         public readonly ?\Closure $registerIf = null,
         public readonly array|\Closure $tag = [],
         public readonly string|\Closure|null $deferRegisterUntilHook = null,
-        public bool $deferRegister = false,
+        public private(set) bool $deferRegister = false,
         public readonly bool $once = false,
         public readonly ?\Closure $onUnregisterDo = null,
         public readonly ?\Closure $debugDeferredRegistration = null,

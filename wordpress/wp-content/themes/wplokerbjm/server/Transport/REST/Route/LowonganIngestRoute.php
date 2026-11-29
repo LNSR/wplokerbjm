@@ -23,7 +23,7 @@ final class LowonganIngestRoute
     #[Action(
         'rest_api_init',
         acceptedArgs: 0,
-        deferRegisterUntilHook: 'parse_request',
+        deferRegisterUntilHook: 'rest_api_init',
         registerIf: static function (): bool {
             return WPRestJWTHooks::isActive() &&
                 isset($_SERVER['REQUEST_URI']) && \str_contains($_SERVER['REQUEST_URI'], rest_get_url_prefix() . '/' . self::NAMESPACE);

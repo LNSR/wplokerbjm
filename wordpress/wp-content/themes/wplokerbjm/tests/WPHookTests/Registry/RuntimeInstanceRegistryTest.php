@@ -991,26 +991,30 @@ class RuntimeInstanceRegistryTest extends WplokerbjmTestCase
             public function __construct(RuntimeInstanceRegistryTest $parentClass, $identifier, private array &$captured)
             {
                 parent::__construct($parentClass, $identifier);
+                $this->doSomething;
             }
 
             #[Action(hook: 'rt_lifetime_action', acceptedArgs: 1)]
-            public function doSomething(string $val): void
-            {
-                $this->captured[] = $val;
+            public \Closure $doSomething {
+                get => $this->doSomething ??= fn(string $val) => $this->captured[] = $val;
             }
         };
+        $weakRef = \WeakReference::create($anon);
 
         $this->registry->registerHooksOn($anon);
 
         $this->assertNotNull($this->findRegisteredHook('action', 'rt_lifetime_action'));
 
-        // Drop the only strong reference — the handler holds a WeakReference,
-        // so the owner is garbage-collected and the hook nukes itself.
+        // property-hook instance closure declaration there introduce circular reference
+        // dont't trust consumer its implementation for free refCount leak
+        // treat __destructor as fallback
         unset($anon);
-
+        self::assertIsObject($weakRef->get(), 'Module class should stay alive caused by circular reference property');
+        \gc_collect_cycles();
+        self::assertNull($weakRef->get(), 'Module class should be garbage collected');
         do_action('rt_lifetime_action', 'x');
-        $this->assertSame([], $captured);
-        $this->assertNull($this->findRegisteredHook('action', 'rt_lifetime_action'));
+        self::assertSame([], $captured);
+        self::assertNull($this->findRegisteredHook('action', 'rt_lifetime_action'));
     }
 
     public function testRegistryDeathNukesActiveHooks(): void
@@ -1034,7 +1038,7 @@ class RuntimeInstanceRegistryTest extends WplokerbjmTestCase
 
         $this->assertNotNull($this->findRegisteredHook('action', 'rt_lifetime_action'));
 
-        
+
         unset($this->registry);
 
         do_action('rt_lifetime_action', 'x');

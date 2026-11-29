@@ -67,6 +67,9 @@ final class HookInvoker
             $config->logger,
         );
         $this->argumentBag = new HookArgumentBag($config->hookArgNames, $config->type);
+        if (self::$shutdownFunctionRegistered) return;
+        register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
     }
 
     public function __invoke(mixed ...$args): mixed

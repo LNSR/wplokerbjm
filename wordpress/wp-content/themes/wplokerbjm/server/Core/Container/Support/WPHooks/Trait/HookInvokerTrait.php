@@ -41,6 +41,8 @@ trait HookInvokerTrait
         get => $this->dispatchDepth >= 1;
     }
 
+    private static bool $shutdownPhase = false;
+    private static bool $shutdownFunctionRegistered = false;
     /** @var \Closure(): void  */
     public private(set) ?\Closure $onUnregisterDoCallback = null;
 
@@ -150,9 +152,7 @@ trait HookInvokerTrait
 
     public function __destruct()
     {
-        if ($this->isDestructed) {
-            return;
-        }
+        if (self::$shutdownPhase || $this->isDestructed) return;
         $this->isDestructed = true;
 
         $this->removal->release(

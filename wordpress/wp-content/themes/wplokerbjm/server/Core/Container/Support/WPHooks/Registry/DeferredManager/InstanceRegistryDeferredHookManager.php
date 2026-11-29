@@ -9,6 +9,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{
     WPHooksInstanceRegistry,
 };
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers\DeferredHookEntryHandler;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler\DeferredScheduler;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\DeferredActivationSource;
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
@@ -26,6 +27,8 @@ class InstanceRegistryDeferredHookManager
 
     /** @var \WeakMap<object, array<string, DeferredHookEntryHandler>> */
     protected \WeakMap $deferredHandlers;
+    /** @var \Closure(DeferredHookEntryHandler $entry): void */
+    private \Closure $entryRemovalCommand;
 
     public function __construct(
         private WPHookPlanProvider $provider,
@@ -57,6 +60,10 @@ class InstanceRegistryDeferredHookManager
         if ($owner === null || !isset($this->deferredHandlers[$owner])) return;
 
         $bucket = $this->deferredHandlers[$owner];
+        $entry = $bucket[$key] ?? null;
+        if ($entry !== null) {
+            $entry->releaseFromPool();
+        }
         unset($bucket[$key]);
 
         if ($bucket === []) {
@@ -441,50 +448,22 @@ class InstanceRegistryDeferredHookManager
             return;
         }
 
-        $ownerRef = $entry->instance;
-        $cb = null;
-        $self = $this->self;
-        \add_filter($triggerHook, $cb = static function (mixed $value = null) use ($triggerHook, $deferredKey, $activateEntry, $ownerRef, $self): mixed {
-            static $dispatchDepth = 0;
-            if ($dispatchDepth > 0) return $value;
-            try {
-                $dispatchDepth++;
-
-                $owner = $ownerRef?->get();
-                $self = $self?->get();
-                if ($owner === null || $self === null) {
-                    \remove_filter($triggerHook, \Closure::getCurrent(), PHP_INT_MIN);
-                    return $value;
-                }
-
-                $entry = $self->deferredGet($deferredKey, $owner);
-                if ($entry === null) {
-                    \remove_filter($triggerHook, \Closure::getCurrent(), PHP_INT_MIN);
-                    return $value;
-                }
-
-                $activated = $self->activateMatchingDeferredEntries(
-                    [$deferredKey],
-                    $activateEntry,
-                    DeferredActivationSource::Scheduler,
-                    $owner,
-                );
-
-                if ($activated === 0) return $value;
-
-                \remove_filter($triggerHook, \Closure::getCurrent(), PHP_INT_MIN);
-                return $value;
-            } finally {
-                $dispatchDepth--;
-            }
-        }, PHP_INT_MIN, 1);
-
         $logger = $this->logger;
-        $entry->setOnEntryRemovalCallback(static function (DeferredHookEntryHandler $entry) use ($triggerHook, $cb, $logger): void {
-            if (!\has_filter($triggerHook, $cb, PHP_INT_MIN)) return;
-            \remove_filter($triggerHook, $cb, PHP_INT_MIN);
-            SharedUtils::isDevelopment() && $logger->debug(__METHOD__, 'Removing deferred entry scheduler from: ' . $entry->handler->label);
-        });
+        $self = $this->self;
+
+        new DeferredScheduler(
+            logger: $this->logger,
+            triggerHook: $triggerHook,
+            entry: \WeakReference::create($entry),
+            activationCommand: $this->activationCommand,
+            activateEntry: $activateEntry,
+            onEntryRemoval: $this->entryRemovalCommand ??= static function (DeferredHookEntryHandler $entry) use ($logger, $self): void {
+                SharedUtils::isDevelopment() && $logger->debug(DeferredScheduler::class, 'Removing deferred entry scheduler from: ' . $entry->handler->label);
+                $self = $self->get();
+                if ($self === null || $entry->instance->get() === null) return;
+                $self->deferredRemove($entry->toUniqueKey(), $entry->instance->get());
+            }
+        );
     }
 
     /**

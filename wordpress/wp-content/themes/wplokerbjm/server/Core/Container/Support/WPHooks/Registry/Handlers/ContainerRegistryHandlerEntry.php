@@ -43,6 +43,9 @@ final class ContainerRegistryHandlerEntry
     use HandlerEntryTrait;
     use HandlerEntryUniqueKey;
 
+    private static bool $shutdownPhase = false;
+    private static bool $shutdownFunctionRegistered = false;
+
     /**
      * @param HandlerEntry['hook'] $hook
      * @param HandlerEntry['key'] $key
@@ -77,6 +80,9 @@ final class ContainerRegistryHandlerEntry
     ) {
         $this->handler = $handler;
         $this->invokerLabel = $handler->label;
+        if (self::$shutdownFunctionRegistered) return;
+        register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
     }
 
     public static function fromDeferredEntry(DeferredHookEntryHandler $deferredEntry): self

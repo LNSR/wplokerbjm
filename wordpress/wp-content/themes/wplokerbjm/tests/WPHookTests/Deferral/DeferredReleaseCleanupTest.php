@@ -6,11 +6,14 @@ namespace WPLokerBJM\Tests\WPHookTests\Deferral;
 
 use WPLokerBJM\Core\Container\Attributes\Action;
 use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\InstanceRegistryDeferredHookManager;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler\DeferredScheduler;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Resolver\InstanceRegistryRuntimeHookResolver;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksInstanceObjectCache, WPHooksInstanceRegistry};
 use WPLokerBJM\Tests\Support\Fixtures\OnUnregisterLiveService;
+use WPLokerBJM\Tests\Support\InMemoryHookLogger;
 use WPLokerBJM\Tests\Support\WplokerbjmTestCase;
 
 /**
@@ -197,7 +200,110 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
         self::assertNull($this->findRegisteredHook('action', 'inst_gc_release_destination'));
     }
 
+    public function testContainerThirdPartySchedulerRemovalLogsWarning(): void
+    {
+        $logger = new InMemoryHookLogger();
+        $registry = $this->createRegistry([$this->deferredRegistration()], null, $logger);
+        $registry->initialize();
+
+        $callback = $this->schedulerCallback('release_trigger');
+        self::assertInstanceOf(DeferredScheduler::class, $callback);
+        \remove_filter('release_trigger', $callback, PHP_INT_MIN);
+        unset($callback);
+        $warnings = $this->warningRecords($logger);
+        self::assertCount(1, $warnings);
+        self::assertSame('Deferred hook scheduler was removed unexpectedly by a third party.', $warnings[0]['message']);
+        self::assertSame('release_destination', $warnings[0]['context']['deferredHook']);
+        self::assertSame('release_trigger', $warnings[0]['context']['triggerHook']);
+        self::assertFalse($warnings[0]['context']['schedulerPresent']);
+    }
+
+    public function testInstanceThirdPartySchedulerRemovalLogsWarning(): void
+    {
+        $logger = new InMemoryHookLogger();
+        $registry = $this->instanceRegistry($logger);
+
+        $service = new class {
+            public int $runs = 0;
+
+            #[Action('inst_third_party_trigger', deferRegisterUntilHook: 'inst_third_party_trigger')]
+            public function onDeferred(): void
+            {
+                $this->runs++;
+            }
+        };
+
+        $registry->registerHooksOn($service);
+
+        $callback = $this->schedulerCallback('inst_third_party_trigger');
+        self::assertInstanceOf(DeferredScheduler::class, $callback);
+
+        \remove_filter('inst_third_party_trigger', $callback, PHP_INT_MIN);
+        unset($callback);
+
+        $warnings = $this->warningRecords($logger);
+        self::assertCount(1, $warnings);
+        self::assertSame('Deferred hook scheduler was removed unexpectedly by a third party.', $warnings[0]['message']);
+        self::assertSame('inst_third_party_trigger', $warnings[0]['context']['deferredHook']);
+        self::assertSame($service::class, $warnings[0]['context']['ownerClass']);
+    }
+
+    public function testFormalContainerReleaseDoesNotWarnAboutThirdPartyRemoval(): void
+    {
+        $logger = new InMemoryHookLogger();
+        $registry = $this->createRegistry([$this->deferredRegistration()], null, $logger);
+        $registry->initialize();
+
+        $registry->unregisterDeferredByHook('release_destination');
+
+        self::assertSame([], $this->warningRecords($logger));
+    }
+
+    public function testFormalInstanceReleaseDoesNotWarnAboutThirdPartyRemoval(): void
+    {
+        $logger = new InMemoryHookLogger();
+        $registry = $this->instanceRegistry($logger);
+
+        $service = new class {
+            public int $runs = 0;
+
+            #[Action('inst_formal_release_destination', deferRegisterUntilHook: 'inst_formal_release_trigger')]
+            public function onDeferred(): void
+            {
+                $this->runs++;
+            }
+        };
+
+        $registry->registerHooksOn($service);
+        $registry->unregisterDeferredByCallableInLiveInstance([$service, 'onDeferred']);
+
+        self::assertSame([], $this->warningRecords($logger));
+    }
+
     // ── helpers ─────────────────────────────────────────────────────
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function warningRecords(InMemoryHookLogger $logger): array
+    {
+        return \array_values(\array_filter(
+            $logger->records,
+            static fn(array $record): bool => $record['level'] === 'warning',
+        ));
+    }
+
+    private function schedulerCallback(string $hook): ?DeferredScheduler
+    {
+        foreach ($this->schedulerCallbacks($hook) as $registration) {
+            $callback = $registration['function'] ?? null;
+            if ($callback instanceof DeferredScheduler) {
+                return $callback;
+            }
+        }
+
+        return null;
+    }
 
     /**
      * @return array<string, mixed>
@@ -216,22 +322,24 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
         ];
     }
 
-    private function instanceRegistry(): WPHooksInstanceRegistry
+    private function instanceRegistry(?HookLoggerInterface $logger = null): WPHooksInstanceRegistry
     {
         // Build the collaborators directly: the DI container shares one
         // InstanceRegistryDeferredHookManager singleton, so using make() would
         // leak deferred entries from earlier test cases into this pool.
         $container = $this->container();
         $provider = $container->get(WPHookPlanProvider::class);
-        $cleaner = new QueuedHooksCleaner();
+        $logger ??= new NullHookLogger();
+        $cleaner = new QueuedHooksCleaner($logger);
         $this->queuedHooksCleaner = $cleaner;
 
         return new WPHooksInstanceRegistry(
-            new InstanceRegistryDeferredHookManager($provider),
+            new InstanceRegistryDeferredHookManager($provider, new InstanceRegistryRuntimeHookResolver(), $logger),
             $provider,
             $cleaner,
             new InstanceRegistryRuntimeHookResolver(),
             new WPHooksInstanceObjectCache(),
+            $logger,
         );
     }
 

@@ -47,7 +47,7 @@ If a gate returns false, a filter receives its original first argument unchanged
 Use `WPHooksInstanceRegistry` when the object already exists or cannot be discovered from files. `registerHooksOn()` scans attributes once per object and registers supported hooks immediately.
 
 - Attribute closures (hook name, `registerIf`, `executeIf`) resolve through the DI-container-backed `WPHookPlanProvider`: parameters inject by name from hook args first, then the container, then defaults.
-- Attribute-argument closures must be static closures (PHP 8.1 constant-expression rule); private members resolve via `self::`, no instance binding is needed.
+- Attribute-argument closures must be static closures (PHP 8.5 constant-expression rule); private members resolve via `self::`, no instance binding is needed.
 - Plain `deferRegister` holds the entry in the owner's deferred bucket until `activateDeferredByCallableInLiveInstance()` or another owner-scoped selector activates it; `deferRegisterUntilHook` auto-activates when the trigger fires (`did_action` immediate path or `PHP_INT_MIN` listener), retrying on each fire while `registerIf` rejects.
 - Runtime entries live in `WeakMap<owner, entries>`; sibling instances are isolated. When the owner is collected, its bucket and scheduler callback are released immediately.
 - Static members are silently skipped. `HookInvokerTrait::$dispatchDepth` (with `dispatching`) tracks reentrancy for safe cleanup.

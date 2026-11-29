@@ -70,8 +70,11 @@ class QueuedHooksCleaner
 
                 private int $dispatchDepth = 0;
 
-                public function __construct(private HookLoggerInterface $logger, private string $outerclass, private string $outerProperty)
-                {
+                public function __construct(
+                    private HookLoggerInterface $logger,
+                    private string $outerclass,
+                    private string $outerProperty
+                ) {
                     self::$queuedRemovalEntry ??= new \WeakMap();
                 }
 

@@ -38,8 +38,7 @@ use WPLokerBJM\Shared\Utilities\DataObject\TraitDataObject;
  *     onUnregisterDoParams: CallablePlan,
  *     key: HookKey,
  *     instance: WeakReference<object>|null,
- *     removeEntryIndexCallback: (\Closure(static $entry): void)|null,
- *     removeAutoSchedulerCallback: (\Closure(static $entry): void)|null,
+ *     onEntryRemovalCallback: (\Closure(static $entry): void)|null,
  * }>>
  */
 final class DeferredHookEntryHandler
@@ -47,6 +46,15 @@ final class DeferredHookEntryHandler
     /** @use TraitDataObject<DeferredHookEntry> */
     use TraitDataObject;
     use HandlerEntryUniqueKey;
+
+    /**
+     * Entry was removed from its deferred pool by the owning defer manager.
+     */
+    public private(set) bool $releasedFromPool = false;
+    private static bool $shutdownPhase = false;
+    private static bool $shutdownFunctionRegistered = false;
+
+
     /**
      * @param DeferredHookEntry['hook'] $hook
      * @param DeferredHookEntry['handler'] $handler
@@ -83,18 +91,55 @@ final class DeferredHookEntryHandler
         public readonly ?WeakReference $instance = null,
         private ?\Closure $onEntryRemovalCallback = null,
         public readonly HookLoggerInterface $logger = new NullHookLogger(),
-    ) {}
+    ) {
+        if (self::$shutdownFunctionRegistered) return;
+        register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
+    }
 
     public function __destruct()
     {
-        \is_callable($this->onEntryRemovalCallback) && ($this->onEntryRemovalCallback)($this);
-        unset($this->onEntryRemovalCallback);
+        if (self::$shutdownPhase) return;
+        $this->releaseFromPool();
     }
 
-    /** @param DeferredHookEntry['removeAutoSchedulerCallback'] $callback */
+    /** @param DeferredHookEntry['onEntryRemovalCallback'] $callback */
     public function setOnEntryRemovalCallback(\Closure $callback): void
     {
         $this->onEntryRemovalCallback = $callback;
+    }
+
+    /**
+     * Mark the entry as formally removed from its deferred pool and run the
+     * removal callback immediately.
+     *
+     * Idempotent: the destructor may call this again after a manager already
+     * released the entry. Running the callback here (rather than only from
+     * __destruct) removes the scheduler as soon as the pool drops the entry,
+     * even if another caller still holds the entry object.
+     */
+    public function releaseFromPool(): void
+    {
+        if ($this->releasedFromPool) return;
+
+        $this->releasedFromPool = true;
+
+        $callback = $this->onEntryRemovalCallback;
+        $this->onEntryRemovalCallback = null;
+
+        if ($callback === null) {
+            return;
+        }
+
+        try {
+            $callback($this);
+        } catch (\Throwable $e) {
+            $this->logger->error(__METHOD__, 'Entry removal callback failed for ' . $this->handler->label, [
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+        }
     }
 
     public static function fromContainerRegistryHandlerEntry(ContainerRegistryHandlerEntry $entry): self

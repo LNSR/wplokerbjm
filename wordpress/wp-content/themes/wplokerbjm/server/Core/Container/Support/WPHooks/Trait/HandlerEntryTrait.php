@@ -30,30 +30,36 @@ trait HandlerEntryTrait
     use TraitDataObject;
     public private(set) null|WeakReference|HookInvoker $handler = null {
         get => $this->handler instanceof WeakReference ? $this->handler->get() : $this->handler = null;
-        set => \is_object($value) ? WeakReference::create($value) : $value;
+        set => \is_object($value)
+            ? ($value instanceof WeakReference
+                ? $value
+                : WeakReference::create($value)
+            )
+            : $value;
     }
     /** Cached invoker label in case destroyed */
     public readonly string $invokerLabel;
     public private(set) int $unregistrationFailureCount = 0;
     public private(set) bool $registered = false;
     /** @var ?\Closure(static $entry): void */
-    private ?\Closure $onEntryRemoval = null;
+    public private(set) ?\Closure $onEntryRemoval = null;
+    public private(set) bool $releasedFromPool = false;
 
     /**
      * Automatically unregister handler when this entry have 0 reference, useful for @see WPHooksInstanceRegistry.
      */
     public function __destruct()
     {
-        \is_callable($this->onEntryRemoval) && ($this->onEntryRemoval)($this);
-        if (isset($this->onEntryRemoval)) unset($this->onEntryRemoval);
+        if (static::$shutdownPhase) return;
+        $this->releaseFromPool();
     }
 
     public function register(): static
     {
         if ($this->registered || $this->handler === null) return $this;
         match ($this->type) {
-            'action' => add_action($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
-            'filter' => add_filter($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
+            'action' => \add_action($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
+            'filter' => \add_filter($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
         };
         $this->registered = true;
         try {
@@ -130,8 +136,8 @@ trait HandlerEntryTrait
     public function stillDispatchingSameHook(): bool
     {
         return match ($this->type) {
-            'action' => doing_action($this->hook),
-            'filter' => doing_filter($this->hook),
+            'action' => \doing_action($this->hook),
+            'filter' => \doing_filter($this->hook),
             default => false,
         };
     }
@@ -145,8 +151,8 @@ trait HandlerEntryTrait
     {
         if ($this->handler === null) return false;
         return match ($this->type) {
-            'action' => has_action($this->hook, $this->handler, $this->priority),
-            'filter' => has_filter($this->hook, $this->handler, $this->priority),
+            'action' => \has_action($this->hook, $this->handler, $this->priority),
+            'filter' => \has_filter($this->hook, $this->handler, $this->priority),
         };
     }
 
@@ -154,6 +160,28 @@ trait HandlerEntryTrait
     public function setOnEntryRemovalCallback(\Closure $callback): void
     {
         $this->onEntryRemoval = $callback;
+    }
+
+    public function releaseFromPool(): void
+    {
+        if ($this->releasedFromPool) return;
+
+        $this->releasedFromPool = true;
+
+        $callback = $this->onEntryRemoval;
+        $this->onEntryRemoval = null;
+
+        if ($callback === null) return;
+
+        try {
+            $callback($this);
+        } catch (\Throwable $e) {
+            $this->logger->error(__METHOD__, 'Entry removal callback failed for ' . $this->invokerLabel, [
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+        }
     }
 
     /**

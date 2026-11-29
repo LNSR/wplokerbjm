@@ -13,6 +13,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\{ContainerRegistryDeferredHookManager,InstanceRegistryDeferredHookManager};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Resolver\ContainerRegistryHookTargetResolver;
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
+use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
 
 abstract class WplokerbjmTestCase extends TestCase
@@ -266,23 +267,25 @@ abstract class WplokerbjmTestCase extends TestCase
      * manager, hook-target resolver) so new constructor parameters only
      * ever need to be added here — not at every test construction site.
      */
-    protected function createRegistry(array $registrations, ?ContainerInterface $container = null): WPHooksContainerRegistry
+    protected function createRegistry(array $registrations, ?ContainerInterface $container = null, ?HookLoggerInterface $logger = null): WPHooksContainerRegistry
     {
         $container ??= $this->container();
-        $planProvider = new WPHookPlanProvider($container ?? $this->container());
+        $logger ??= new NullHookLogger();
+        $planProvider = new WPHookPlanProvider($container ?? $this->container(), $logger);
         $resolver = new ContainerRegistryHookTargetResolver();
         $entriesIndexer = new EntriesIndexer();
-        $queuedHooksCleaner = new QueuedHooksCleaner();
+        $queuedHooksCleaner = new QueuedHooksCleaner($logger);
         $this->queuedHooksCleaner = \WeakReference::create($queuedHooksCleaner);
 
         $registry = new WPHooksContainerRegistry(
             $container,
             $this->scannerReturning($registrations, $planProvider),
             $planProvider,
-            new ContainerRegistryDeferredHookManager($planProvider, $resolver, $entriesIndexer),
+            new ContainerRegistryDeferredHookManager($planProvider, $resolver, $entriesIndexer, $logger),
             $resolver,
             $queuedHooksCleaner,
-            $entriesIndexer
+            $entriesIndexer,
+            $logger
         );
         return $registry;
     }

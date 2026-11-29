@@ -8,6 +8,7 @@ use ReflectionClass;
 use ReflectionFunction;
 use ReflectionProperty;
 use Brick\VarExporter\VarExporter;
+use WPLokerBJM\Core\Container\Support\WPHooks\Debug\RemovalTrace;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registrations\HookKey;
 use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
 use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
@@ -142,8 +143,8 @@ class WPHooksInstanceRegistry
      * @var \WeakMap<object, bool>
      */
     protected \WeakMap $scanned;
-    /** @var \WeakReference<self> */
-    private \WeakReference $self;
+    /** @var \WeakReference<static> */
+    protected \WeakReference $self;
 
     /** @var callable(RuntimeRegistryHandlerEntry $entry): void */
     private ?\Closure $entryRemovalCommand;
@@ -162,8 +163,13 @@ class WPHooksInstanceRegistry
         $this->weakRegistry = new \WeakMap();
         $this->scanned = new \WeakMap();
         $this->entriesByInvokers = new \WeakMap();
-        $this->self = \WeakReference::create($this);
-        $this->entryRemovalCommand = $queuedHooksCleaner->scheduleCleanUpCallback(...);
+        $this->self = $self = \WeakReference::create($this);
+        $this->entryRemovalCommand = static function (RuntimeRegistryHandlerEntry $entry) use ($queuedHooksCleaner, $self): void {
+            $queuedHooksCleaner->scheduleCleanUpCallback($entry);
+            $self = $self->get();
+            if ($self === null) return;
+            $self->cleanUpInstance($entry);
+        };
     }
 
     /**
@@ -351,7 +357,7 @@ class WPHooksInstanceRegistry
         }
         $live = 0;
         foreach ($this->weakRegistry[$instance] as $record) {
-            $this->queuedHooksCleaner->scheduleCleanUpCallback($record);
+            $record->releaseFromPool();
             $live++;
         }
 
@@ -776,7 +782,7 @@ class WPHooksInstanceRegistry
                 continue;
             }
 
-            $this->queuedHooksCleaner->scheduleCleanUpCallback($record);
+            $record->releaseFromPool();
             $count++;
         }
 
@@ -1165,9 +1171,12 @@ class WPHooksInstanceRegistry
                 if ($entry === null) return;
 
                 if ($invokerDied) {
-                    $self->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-                    $self->cleanUpInstance($entry);
-                    SharedUtils::isDevelopment() && $self->logger->debug(__METHOD__, "Entry Died: {$invoker->label}");
+                    $entry->releaseFromPool();
+                    if (SharedUtils::isDevelopment()) {
+                        $self->logger->debug(__METHOD__, "Unregistration via invoker destruction: {$entry->invokerLabel}", [
+                            'removalTrace' => RemovalTrace::capture(),
+                        ]);
+                    }
                     return;
                 }
 
@@ -1181,8 +1190,7 @@ class WPHooksInstanceRegistry
                  * safely linger in $wp_filter until the next invoker order or beginning hook(all).
                  * @link https://core.trac.wordpress.org/ticket/64653
                  */
-                $self->queuedHooksCleaner->scheduleCleanUpCallback($entry);
-                $self->cleanUpInstance($entry);
+                $entry->releaseFromPool();
             };
         }
     }
@@ -1191,10 +1199,12 @@ class WPHooksInstanceRegistry
     {
         $owner = $entry->owner?->get();
         if ($owner === null || !isset($this->weakRegistry[$owner])) return;
+        $handler = $entry->handler;
         $this->weakRegistry[$owner] = array_filter(
             $this->weakRegistry[$owner],
             static fn(RuntimeRegistryHandlerEntry $record): bool => $record !== $entry,
         );
-        if (isset($this->entriesByInvokers[$entry->handler])) unset($this->entriesByInvokers[$entry->handler]);
+        if ($handler === null) return;
+        if (isset($this->entriesByInvokers[$handler])) unset($this->entriesByInvokers[$handler]);
     }
 }
