@@ -734,38 +734,22 @@ class WPHooksContainerRegistry
             return $this->removeEntry = static function (HookInvoker $invoker, bool $invokerDied = false) use ($self) {
                 $self = $self->get() ?? null;
                 if ($self === null) return;
-                $entry = isset($self->entriesByInvokers[$invoker])
-                    ? $self->entriesByInvokers[$invoker]->get()
-                    : null;
+                $entry = null;
+                try {
+                    $entry = isset($self->entriesByInvokers[$invoker])
+                        ? $self->entriesByInvokers[$invoker]->get()
+                        : null;
 
-                if ($entry === null) return;
-                $key = $entry->toUniqueKey();
-
-                if ($invokerDied) {
-                    $entry->releaseFromPool();
+                    if ($entry === null) return;
+                    if (!$invokerDied) return;
                     if (SharedUtils::isDevelopment()) {
                         $self->logger->debug(__METHOD__, "Unregistration via invoker destruction: {$entry->invokerLabel}", [
                             'removalTrace' => RemovalTrace::capture(),
                         ]);
                     }
-                    return;
-                };
-
-
-                if (!isset($self->handlers[$key])) return;
-
-                $entry = $self->handlers[$key];
-                /**
-                 * Skip unregister hook while still in the same callback stack
-                 * 
-                 * Skip the WordPress-side removal while the hook is being dispatched:
-                 * self removal during dispatch corrupts WP_Hook's iteration
-                 * (resort_active_iterations skips the immediately-following priority).
-                 * The consumed flag already prevents re-firing, so the callback can
-                 * safely linger in $wp_filter until the next invoker order or beginning hook(all).
-                 * @link https://core.trac.wordpress.org/ticket/64653
-                 */
-                $entry->releaseFromPool();
+                } finally {
+                    $entry?->releaseFromPool();
+                }
             };
         }
     }

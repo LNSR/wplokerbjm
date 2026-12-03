@@ -26,7 +26,7 @@ class RedirectHooks
     })]
     private function boot(): void
     {
-        \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, __CLASS__);
+        \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
     }
 
     private static function shouldRegister(): bool

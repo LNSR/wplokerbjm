@@ -41,7 +41,7 @@ class CachePurgeHandler
     #[Action('init', 10, 0, once: true)]
     public private(set) ?ModuleHookMetadata $invalidatePostCache {
         get {
-            return $this->invalidatePostCache ??= new class($this, __PROPERTY__) extends ModuleHookMetadata {
+            return $this->invalidatePostCache ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
                 /** @var array<int, bool> */
                 public private(set) array $snapshotPostID = [];
 
@@ -111,15 +111,12 @@ class CachePurgeHandler
     #[Action('updated_postmeta', 10, 4)]
     #[Action('set_object_terms', 10, 6)]
     #[Action('transition_post_status', 10, 3)]
-    private \Closure $purgeGlobalCacheOnce {
+    private ?\Closure $purgeGlobalCacheOnce = null {
         get {
-            static $__propertyName = __PROPERTY__;
-            return $this->purgeGlobalCacheOnce ??= function (...$args) use ($__propertyName) {
+            return $this->purgeGlobalCacheOnce ??= function (mixed ...$args) {
                 static $alreadyRun = false;
                 if ($alreadyRun) return;
                 $alreadyRun = true;
-                
-                do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, [$this, $__propertyName]);
                 try {
                     Cache::deleteMultiple([
                         CacheKey::CAROUSEL_JOBS,
@@ -135,13 +132,15 @@ class CachePurgeHandler
                         CacheKey::PATTERN_PURGE_PREFIXES,
                     ));
                 } catch (\Throwable $e) {
-                    Logger::error(static::class, '::' . $__propertyName . ' Error: ', [
+                    Logger::error(__METHOD__, ' Error: ', [
                         'message' => $e->getMessage(),
                         'trace' => $e->getTraceAsString(),
                         'code' => $e->getCode(),
                         'file' => $e->getFile(),
                         'line' => $e->getLine(),
                     ]);
+                } finally {
+                    do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, \Closure::getCurrent());
                 }
             };
         }

@@ -8,6 +8,16 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullH
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Handlers\{ContainerRegistryHandlerEntry, RuntimeRegistryHandlerEntry};
 use WPLokerBJM\Shared\Utilities\SharedUtils;
 
+/**
+ * Skip unregister hook while still in the same callback stack
+ * 
+ * Skip the WordPress-side removal while the hook is being dispatched:
+ * self removal during dispatch corrupts WP_Hook's iteration
+ * (resort_active_iterations skips the immediately-following priority).
+ * The consumed flag already prevents re-firing, so the callback can
+ * safely linger in $wp_filter until the next invoker order or beginning hook(all).
+ * @link https://core.trac.wordpress.org/ticket/64653
+ */
 class QueuedHooksCleaner
 {
     public bool $schedulerCleanerDispatched { get => $this->scheduler?->schedulerCleanerDispatched ?? false; }

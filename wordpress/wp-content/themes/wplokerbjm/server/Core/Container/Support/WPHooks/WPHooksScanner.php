@@ -36,6 +36,7 @@ class WPHooksScanner
 
     /** @var list<HookRegistration>|null */
     private ?array $cachedHookRegistrations = null;
+    public private(set) bool $isDirty = false;
 
     /**
      * @param \Closure(): list<class-string> $containerEntries candidate classes from the RobotLoader index, filtered to container entries
@@ -96,6 +97,7 @@ class WPHooksScanner
      */
     private function performHookRegistrationScan(): array
     {
+        /** @var list<HookRegistration> $registrations */
         $registrations = [];
 
         $namespacePrefix = $this->namespace . '\\';
@@ -104,101 +106,117 @@ class WPHooksScanner
             if (!str_starts_with($className, $namespacePrefix) || !class_exists($className)) {
                 continue;
             }
-            try {
-                $reflection = new ReflectionClass($className);
-                if (!$reflection->isInstantiable() || $reflection->isEnum()) continue;
-                $policy = $reflection->getAttributes(WPHooksScannerPolicy::class);
-                $attribute = null;
-                if (!empty($policy)) $attribute = $policy[0]->newInstance();
-                if ($attribute instanceof WPHooksScannerPolicy && $attribute->skipContainerRegistryScan) continue;
-
-                /** @var array<string, int> $attributeOrdinals */
-                $attributeOrdinals = [];
-                $this->scanMethodHooks($reflection, function (ReflectionMethod $method, Action|Filter $attr, string $visibility, string $type) use ($className, &$registrations, &$attributeOrdinals, $reflection): void {
-                    $ordinalKey = 'method:' . $method->getName();
-                    $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
-                    $registrations[] = new HookRegistration(
-                        class: $className,
-                        method: $method->getName(),
-                        type: $type,
-                        hook: $attr->hook,
-                        attributeIndex: $attributeIndex,
-                        hookParams: $this->hookPlanProvider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
-                        priority: $attr->priority,
-                        acceptedArgs: $attr->acceptedArgs,
-                        deferRegister: $attr->deferRegister,
-                        target: 'method',
-                        visibility: $visibility,
-                        executeIf: $attr->executeIf,
-                        executeIfParams: $this->hookPlanProvider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
-                        hookArgs: $this->hookPlanProvider->buildCallablePlanFromReflector($method)['params'],
-                        registerIf: $attr->registerIf,
-                        registerIfParams: $this->hookPlanProvider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
-                        tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
-                        tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
-                        tagCallableParams: $this->hookPlanProvider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
-                        deferRegisterUntilHook: $attr->deferRegisterUntilHook,
-                        deferRegisterUntilHookParams: $this->hookPlanProvider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
-                        once: $attr->once,
-                        onUnregisterDo: $attr->onUnregisterDo,
-                        onUnregisterDoParams: $this->hookPlanProvider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
-                        debugDeferredRegistration: $attr->debugDeferredRegistration,
-                        debugDeferredRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugDeferredRegistration),
-                        debugLiveRegistration: $attr->debugLiveRegistration,
-                        debugLiveRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveRegistration),
-                        debugLiveUnregistration: $attr->debugLiveUnregistration,
-                        debugLiveUnregistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveUnregistration),
-                    );
-                });
-
-                $this->scanPropertyHooks($reflection,  function (ReflectionProperty $property, Action|Filter $attr, string $visibility, string $type, string $target) use ($className, &$registrations, &$attributeOrdinals, $reflection): void {
-                    $ordinalKey = 'property:' . $property->getName();
-                    $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
-                    $registrations[] = new HookRegistration(
-                        class: $className,
-                        method: $property->getName(),
-                        type: $type,
-                        hook: $attr->hook,
-                        attributeIndex: $attributeIndex,
-                        hookParams: $this->hookPlanProvider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
-                        priority: $attr->priority,
-                        acceptedArgs: $attr->acceptedArgs,
-                        deferRegister: $attr->deferRegister,
-                        target: $target,
-                        visibility: $visibility,
-                        executeIf: $attr->executeIf,
-                        executeIfParams: $this->hookPlanProvider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
-                        hookArgs: $this->hookPlanProvider->extractPropertyCallablePlan($property)['params'],
-                        registerIf: $attr->registerIf,
-                        registerIfParams: $this->hookPlanProvider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
-                        tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
-                        tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
-                        tagCallableParams: $this->hookPlanProvider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
-                        deferRegisterUntilHook: $attr->deferRegisterUntilHook,
-                        deferRegisterUntilHookParams: $this->hookPlanProvider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
-                        once: $attr->once,
-                        onUnregisterDo: $attr->onUnregisterDo,
-                        onUnregisterDoParams: $this->hookPlanProvider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
-                        debugDeferredRegistration: $attr->debugDeferredRegistration,
-                        debugDeferredRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugDeferredRegistration),
-                        debugLiveRegistration: $attr->debugLiveRegistration,
-                        debugLiveRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveRegistration),
-                        debugLiveUnregistration: $attr->debugLiveUnregistration,
-                        debugLiveUnregistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveUnregistration),
-                    );
-                });
-            } catch (\RuntimeException $e) {
-                $this->logger->error(__METHOD__, 'Error scanning hooks for class ' . $className . ': ', [
-                    'message' => $e->getMessage(),
-                    'line' => $e->getLine(),
-                    'file' => $e->getFile(),
-                    'trace' => $e->getTraceAsString(),
-                ]);
-                $this->logger->flush();
-                throw $e;
-            }
+            $result = $this->scanSingleClass($className);
+            if ($result === null || $result === []) continue;
+            $registrations[] = $result;
         }
 
+        return array_merge(...$registrations);
+    }
+
+    /**
+     * @param class-string|object $className
+     * @return list<HookRegistration>|null
+     */
+    private function scanSingleClass(string|object $className): ?array
+    {
+        $registrations = [];
+
+        try {
+            $reflection = new ReflectionClass($className);
+            if (!$reflection->isInstantiable() || $reflection->isEnum()) return null;
+            $policy = $reflection->getAttributes(WPHooksScannerPolicy::class);
+            $attribute = null;
+            if (!empty($policy)) $attribute = $policy[0]->newInstance();
+            if ($attribute instanceof WPHooksScannerPolicy && $attribute->skipContainerRegistryScan) return null;
+
+            /** @var array<string, int> $attributeOrdinals */
+            $attributeOrdinals = [];
+            $this->scanMethodHooks($reflection, function (ReflectionMethod $method, Action|Filter $attr, string $visibility, string $type) use ($className, &$registrations, &$attributeOrdinals): void {
+                $ordinalKey = 'method:' . $method->getName();
+                $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
+                $registrations[] = new HookRegistration(
+                    class: \is_object($className) ? $className::class : $className,
+                    method: $method->getName(),
+                    type: $type,
+                    hook: $attr->hook,
+                    attributeIndex: $attributeIndex,
+                    hookParams: $this->hookPlanProvider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
+                    priority: $attr->priority,
+                    acceptedArgs: $attr->acceptedArgs,
+                    deferRegister: $attr->deferRegister,
+                    target: 'method',
+                    visibility: $visibility,
+                    executeIf: $attr->executeIf,
+                    executeIfParams: $this->hookPlanProvider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
+                    hookArgs: $this->hookPlanProvider->buildCallablePlanFromReflector($method)['params'],
+                    registerIf: $attr->registerIf,
+                    registerIfParams: $this->hookPlanProvider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
+                    tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
+                    tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
+                    tagCallableParams: $this->hookPlanProvider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
+                    deferRegisterUntilHook: $attr->deferRegisterUntilHook,
+                    deferRegisterUntilHookParams: $this->hookPlanProvider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
+                    once: $attr->once,
+                    onUnregisterDo: $attr->onUnregisterDo,
+                    onUnregisterDoParams: $this->hookPlanProvider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
+                    debugDeferredRegistration: $attr->debugDeferredRegistration,
+                    debugDeferredRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugDeferredRegistration),
+                    debugLiveRegistration: $attr->debugLiveRegistration,
+                    debugLiveRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveRegistration),
+                    debugLiveUnregistration: $attr->debugLiveUnregistration,
+                    debugLiveUnregistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveUnregistration),
+                );
+            });
+
+            $this->scanPropertyHooks($reflection,  function (ReflectionProperty $property, Action|Filter $attr, string $visibility, string $type, string $target) use ($className, &$registrations, &$attributeOrdinals, $reflection): void {
+                $ordinalKey = 'property:' . $property->getName();
+                $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
+                $registrations[] = new HookRegistration(
+                    class: \is_object($className) ? $className::class : $className,
+                    method: $property->getName(),
+                    type: $type,
+                    hook: $attr->hook,
+                    attributeIndex: $attributeIndex,
+                    hookParams: $this->hookPlanProvider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
+                    priority: $attr->priority,
+                    acceptedArgs: $attr->acceptedArgs,
+                    deferRegister: $attr->deferRegister,
+                    target: $target,
+                    visibility: $visibility,
+                    executeIf: $attr->executeIf,
+                    executeIfParams: $this->hookPlanProvider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
+                    hookArgs: $this->hookPlanProvider->extractPropertyCallablePlan($property, \is_object($className) ? $className : null)['params'],
+                    registerIf: $attr->registerIf,
+                    registerIfParams: $this->hookPlanProvider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
+                    tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
+                    tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
+                    tagCallableParams: $this->hookPlanProvider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
+                    deferRegisterUntilHook: $attr->deferRegisterUntilHook,
+                    deferRegisterUntilHookParams: $this->hookPlanProvider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
+                    once: $attr->once,
+                    onUnregisterDo: $attr->onUnregisterDo,
+                    onUnregisterDoParams: $this->hookPlanProvider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
+                    debugDeferredRegistration: $attr->debugDeferredRegistration,
+                    debugDeferredRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugDeferredRegistration),
+                    debugLiveRegistration: $attr->debugLiveRegistration,
+                    debugLiveRegistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveRegistration),
+                    debugLiveUnregistration: $attr->debugLiveUnregistration,
+                    debugLiveUnregistrationParams: $this->hookPlanProvider->buildCallablePlan($attr->debugLiveUnregistration),
+                );
+            });
+        } catch (\RuntimeException $e) {
+            $this->logger->error(__METHOD__, 'Error scanning hooks for class ' . $className . ': ', [
+                'message' => $e->getMessage(),
+                'line' => $e->getLine(),
+                'file' => $e->getFile(),
+                'trace' => $e->getTraceAsString(),
+            ]);
+            $this->logger->flush();
+            throw $e;
+        }
+        if ($registrations === []) return null;
+        $this->isDirty = true;
         return $registrations;
     }
 

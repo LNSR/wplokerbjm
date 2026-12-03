@@ -25,8 +25,6 @@ use WPLokerBJM\Shared\Log\Logger;
  */
 class ThemeHooks
 {
-    public const THEME_DATA_HOOK = 'wplokerbjm_graphql_theme_data';
-
     /**
      * Register theme supports and image sizes.
      *
@@ -72,10 +70,10 @@ class ThemeHooks
     /**
      * @var class@anonymous::class
      */
-    #[Filter('site_icon_meta_tags', once: true)]
-    public private(set) ?object $addSiteIconMetaTags = null {
+    #[Filter('site_icon_meta_tags', 11, once: true)]
+    public private(set) ?ModuleHookMetadata $addSiteIconMetaTags = null {
         get {
-            return $this->addSiteIconMetaTags ??= new class() {
+            return $this->addSiteIconMetaTags ??= new class(self::class, __PROPERTY__) extends ModuleHookMetadata {
                 private array $additionalSizes = [48, 96, 144, 256, 384, 512];
 
                 public function __invoke(array $meta_tags): array
@@ -147,7 +145,7 @@ class ThemeHooks
      *
      * @return int[] Array of additional icon sizes in pixels.
      */
-    #[Filter('site_icon_image_sizes')]
+    #[Filter('site_icon_image_sizes', 11, once: true)]
     public function siteIconImageSizes(): array
     {
         return [32, 48, 96, 144, 192, 256, 384, 512];
@@ -164,7 +162,6 @@ class ThemeHooks
      *   head elements when hydrating client code.
      * @return ThemeData
      */
-    #[Filter(ThemeHooks::THEME_DATA_HOOK, once: true)]
     public function themeData(): array
     {
         $loggedIn = is_user_logged_in();

@@ -5,12 +5,11 @@ namespace WPLokerBJM\Core\Wordpress\Plugins\ThirdParty;
 use WPLokerBJM\Core\Container\Attributes\Injectable;;
 
 use WPLokerBJM\Core\Wordpress\Plugins\PluginConfigInterface;
-use WPlokerBJM\Core\Container\Attributes\Filter;
 use WPLokerBJM\Core\Wordpress\Plugins\PluginList;
 use WPLokerBJM\Shared\Utilities\{SharedUtils};
 use RankMath\SEO_Analysis\SEO_Analyzer;
 use RankMath\OpenGraph\Image;
-use WPLokerBJM\Core\Container\Attributes\Action;
+use WPLokerBJM\Core\Container\Attributes\{Action, Filter};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
 
 /**
