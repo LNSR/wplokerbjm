@@ -41,8 +41,8 @@ trait HookInvokerTrait
         get => $this->dispatchDepth >= 1;
     }
 
-    private static bool $shutdownPhase = false;
-    private static bool $shutdownFunctionRegistered = false;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
     /** @var \Closure(): void  */
     public private(set) ?\Closure $onUnregisterDoCallback = null;
 

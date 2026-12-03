@@ -118,6 +118,7 @@ class WPHooksContainerRegistry
     private bool $bridgeInitialized = false;
     /** @var WeakReference<static> */
     protected WeakReference $self;
+    public protected(set) bool $clearingAllBookkeeping = false;
 
 
     /**
@@ -140,8 +141,29 @@ class WPHooksContainerRegistry
     ) {
         $this->entriesByInvokers = new \WeakMap();
         $this->queuedHooksCleaner ??= new QueuedHooksCleaner($logger);
-        $this->planProvider ??= new WPHookPlanProvider($container);
         $this->self = WeakReference::create($this);
+    }
+
+    /**
+     * ! Resetting via dropping refCount registry to zero also work, zero refCount registry cause each entry run its own __destruct
+     */
+    public function releaseAllBookkeeping(): void
+    {
+        if ($this->clearingAllBookkeeping) return;
+
+        $this->clearingAllBookkeeping = true;
+
+        if (!empty($this->handlers)) {
+            foreach ($this->handlers as $entry) {
+                $entry->releaseFromPool();
+            }
+        }
+        $this->entriesByInvokers = new \WeakMap();
+        $this->containerRegistryDeferredHookManager->releaseAllBookkeeping();
+        $this->removeEventBridge();
+        $this->handlers = [];
+        $this->clearingAllBookkeeping = false;
+        $this->initialized = false;
     }
 
     /**
@@ -735,6 +757,14 @@ class WPHooksContainerRegistry
                 $self = $self->get() ?? null;
                 if ($self === null) return;
                 $entry = null;
+
+                static $handlerID = null;
+                if ($handlerID === \spl_object_id($invoker)) {
+                    $handlerID = null;
+                    return; // prevent same invoker double re-entrancy
+                }
+
+                $handlerID = \spl_object_id($invoker);
                 try {
                     $entry = isset($self->entriesByInvokers[$invoker])
                         ? $self->entriesByInvokers[$invoker]->get()
@@ -743,12 +773,14 @@ class WPHooksContainerRegistry
                     if ($entry === null) return;
                     if (!$invokerDied) return;
                     if (SharedUtils::isDevelopment()) {
+                        if ($self->clearingAllBookkeeping) return;
                         $self->logger->debug(__METHOD__, "Unregistration via invoker destruction: {$entry->invokerLabel}", [
                             'removalTrace' => RemovalTrace::capture(),
                         ]);
                     }
                 } finally {
                     $entry?->releaseFromPool();
+                    $handlerID = \spl_object_id($invoker);
                 }
             };
         }

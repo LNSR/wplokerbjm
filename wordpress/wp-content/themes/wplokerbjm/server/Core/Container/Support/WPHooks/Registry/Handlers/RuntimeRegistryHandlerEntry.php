@@ -41,8 +41,8 @@ final class RuntimeRegistryHandlerEntry
 {
     /** @use HandlerEntryTrait<RuntimeHandlerEntry> */
     use HandlerEntryTrait;
-    private static bool $shutdownPhase = false;
-    private static bool $shutdownFunctionRegistered = false;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
 
     /**
      * @param RuntimeHandlerEntry['hook'] $hook

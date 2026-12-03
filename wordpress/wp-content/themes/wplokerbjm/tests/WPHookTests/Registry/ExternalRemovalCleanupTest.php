@@ -9,7 +9,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\InstanceRegistryDeferredHookManager;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Resolver\InstanceRegistryRuntimeHookResolver;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksInstanceObjectCache, WPHooksInstanceRegistry};
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceObjectCache, WPHooksInstanceRegistry};
 use WPLokerBJM\Tests\Support\Fixtures\OnUnregisterLiveService;
 use WPLokerBJM\Tests\Support\WplokerbjmTestCase;
 
@@ -135,6 +135,152 @@ final class ExternalRemovalCleanupTest extends WplokerbjmTestCase
         unset($registry);
         self::assertNull($registerRef->get(), 'the registry reference must be null');
         self::assertNull($this->findRegisteredHook('action', 'external_instance_hook'), 'the registry must unregister all hooks when unset');
+    }
+    public function testTransientContainerRegistryFromContainerCleansOnRelease(): void
+    {
+        for ($iteration = 0; $iteration < 50; ++$iteration) {
+            $hook = "external_transient_container_hook_{$iteration}";
+
+            $registry = $this->container()->make(WPHooksContainerRegistry::class, [
+                'scanner' => $this->scannerReturning([
+                    $this->registration($hook, 'onAlpha', 10),
+                ]),
+            ]);
+
+            $registryRef = \WeakReference::create($registry);
+
+            $registry->initialize();
+
+            self::assertNotNull(
+                $this->findRegisteredHook('action', $hook),
+                "transient registry must register hooks in lifecycle {$iteration}"
+            );
+
+            unset($registry);
+
+            self::assertNull(
+                $registryRef->get(),
+                "transient registry must be released in lifecycle {$iteration}"
+            );
+
+            self::assertNull(
+                $this->findRegisteredHook('action', $hook),
+                "releasing transient registry must unregister hooks in lifecycle {$iteration}"
+            );
+        }
+    }
+
+    public function testTransientInstanceRegistryFromContainerCleansOnRelease(): void
+    {
+        for ($iteration = 0; $iteration < 50; ++$iteration) {
+            $hook = "external_transient_instance_hook_{$iteration}";
+
+            $service = new class($hook) {
+                public function __construct(
+                    private readonly string $hook
+                ) {}
+
+                #[Action(static function (?self $self): string {
+                    return $self?->hook;
+                }, 10)]
+                public function onHook(): void {}
+            };
+
+            $registry = $this->container()->make(WPHooksInstanceRegistry::class);
+            $registryRef = \WeakReference::create($registry);
+
+            $registry->registerHooksOn($service);
+
+            self::assertNotNull(
+                $this->findRegisteredHook('action', $hook),
+                "transient registry must register hooks in lifecycle {$iteration}"
+            );
+
+            unset($registry);
+
+            self::assertNull(
+                $registryRef->get(),
+                "transient registry must be released in lifecycle {$iteration}"
+            );
+
+            self::assertNull(
+                $this->findRegisteredHook('action', $hook),
+                "releasing transient registry must unregister hooks in lifecycle {$iteration}"
+            );
+
+            unset($service);
+        }
+    }
+
+    public function testScopedContainerRegistryReleaseAllBookkeepingRemovesHooks(): void
+    {
+        $registry = $this->createRegistry([
+            $this->registration('external_scoped_container_hook', 'onAlpha', 10),
+        ]);
+
+        for ($iteration = 0; $iteration < 50; ++$iteration) {
+            $registry->initialize();
+
+            self::assertNotNull(
+                $this->findRegisteredHook('action', 'external_scoped_container_hook'),
+                "hook must be registered in lifecycle {$iteration}"
+            );
+
+            $registry->releaseAllBookkeeping();
+
+            self::assertNull(
+                $this->findRegisteredHook('action', 'external_scoped_container_hook'),
+                "scoped teardown must unregister hooks in lifecycle {$iteration}"
+            );
+
+            self::assertEmpty(
+                $this->privateValue($registry, 'handlers'),
+                "handler bookkeeping must be empty after lifecycle {$iteration}"
+            );
+
+            self::assertEmpty(
+                $this->privateValue($registry, 'entriesByInvokers'),
+                "invoker bookkeeping must be empty after lifecycle {$iteration}"
+            );
+        }
+    }
+
+    public function testScopedInstanceRegistryReleaseAllBookkeepingRemovesHooks(): void
+    {
+        $registry = $this->instanceRegistry();
+
+        for ($iteration = 0; $iteration < 50; ++$iteration) {
+            $service = new class {
+                #[Action('external_scoped_instance_hook', 10)]
+                public function onHook(): void {}
+            };
+
+            $registry->registerHooksOn($service);
+
+            self::assertNotNull(
+                $this->findRegisteredHook('action', 'external_scoped_instance_hook'),
+                "owner hooks must be registered in lifecycle {$iteration}"
+            );
+
+            $registry->releaseAllBookkeeping();
+
+            self::assertNull(
+                $this->findRegisteredHook('action', 'external_scoped_instance_hook'),
+                "scoped teardown must unregister owner hooks in lifecycle {$iteration}"
+            );
+
+            self::assertEmpty(
+                $this->privateValue($registry, 'weakRegistry'),
+                "owner registry must be empty after lifecycle {$iteration}"
+            );
+
+            self::assertEmpty(
+                $this->privateValue($registry, 'entriesByInvokers'),
+                "invoker registry must be empty after lifecycle {$iteration}"
+            );
+
+            unset($service);
+        }
     }
 
     public function testRemoveAllActionsCleansInstanceRegistryBookkeeping(): void

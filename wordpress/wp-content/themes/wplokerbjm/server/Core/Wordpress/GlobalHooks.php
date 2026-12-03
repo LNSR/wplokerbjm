@@ -27,6 +27,7 @@ class LanguageHooks
 {
     #[Filter(
         'locale',
+        11,
         registerIf: static function (): bool {
             return !is_admin();
         },
@@ -49,14 +50,17 @@ class HTTPHooks
         registerIf: static function (): bool {
             return !SharedUtils::isDevelopment() && !SharedUtils::isWPCLI();
         },
-        executeIf: static function (WPLokerBJMBootstrap $bootstrap, string $pluginPath): bool {
-            return $pluginPath === $bootstrap->nameMUpluginFile;
+        executeIf: static function (WPLokerBJMBootstrap $bootstrap, string $pluginPath, WPHooksContainerRegistry $registry): bool {
+            $result = $pluginPath === $bootstrap->nameMUpluginFile;
+            try {
+                return $result;
+            } finally {
+                if ($result) $registry->unregisterByCallable([__CLASS__, 'setRemoteAddr']);
+            }
         }
     )]
     public function setRemoteAddr(string $pluginPath): void
     {
-        \do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, [$this, __FUNCTION__]);
-
         if (isset($_SERVER['HTTP_CF_CONNECTING_IP'])) {
             $_SERVER['REMOTE_ADDR'] = $_SERVER['HTTP_CF_CONNECTING_IP'];
             return;

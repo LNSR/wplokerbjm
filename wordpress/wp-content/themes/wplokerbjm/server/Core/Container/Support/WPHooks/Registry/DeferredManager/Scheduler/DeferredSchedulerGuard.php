@@ -22,8 +22,8 @@ use WPLokerBJM\Shared\Utilities\SharedUtils;
  */
 final class DeferredSchedulerGuard
 {
-    private static bool $shutdownPhase = false;
-    private static bool $shutdownFunctionRegistered = false;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
     private bool $warned = false;
     /** @var WeakReference<DeferredSchedulerGuard> $weakSelf */
     private WeakReference $weakSelf;

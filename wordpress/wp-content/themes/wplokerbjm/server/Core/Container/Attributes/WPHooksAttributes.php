@@ -7,6 +7,7 @@ namespace WPLokerBJM\Core\Container\Attributes;
 use Attribute;
 use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{DeferredRegistrationInfoDTO, LiveRegistrationInfoDTO, LiveUnregistrationInfoDTO};
+use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\HookLoggerInterface;
 use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
 
@@ -44,7 +45,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * declaring class, so `self::`, private constants and private static helpers of
  * that class are reachable.
  *
- * - Closure is internally memoized, so static `$variables` persist across all invocation cycles, good for case like execution count limiter that `once` couldn't provide.
+ * - Static variables inside the closure persist across all invocation cycles, good for case like execution count limiter that `once` couldn't provide.
  * - First Class Callable aren't cacheable and will throw(VarExporter dependency Limitation).
  *
  * Closures execute in three very different moments:
@@ -208,7 +209,10 @@ abstract class BaseHookAttribute
      *   through, actions are no-ops, and an ERROR is logged. A gate failure
      *   never falls through as `true`; with `once: true` the hook is consumed
      *   anyway, so that gate is never retried.
-     *
+     * * Attempting to mutate scalar hook arguments value won't work, because the arguments are passed by value except it's an object which its properties can be mutated.
+     * ! Removing its own live registration during this gate evaluation will be scheduled at @see QueuedHooksCleaner.
+     * * Keep side effect predictable and minimal, side effect for its own hook registration management it's intended.
+     * 
      * ! Property-hook limitation: for a `get`-hooked property the callable is
      * ! produced lazily. To learn its parameter names the scanner would have to
      * ! read the property — running the getter (side effects, eager service
@@ -231,9 +235,10 @@ abstract class BaseHookAttribute
      *   hook argument will **not** receive it (it will throw unless it is
      *   container-resolvable, have owner(`?self`) or has a default).
      * * A non-bool result is treated as `false`.
-     * ! A `false` gate is silent apart from a warning log — the hook simply
-     * ! does not exist.
-     *
+     * ! A `false` gate is silent apart from a warning log — the hook simply does not exist.
+     * ! Removing deferred registration during this gate evaluation won't cancel registration transition to active when succeed.
+     * * Keep side effect predictable and minimal, side effect for its own hook registration management it's intended.
+     * 
      * @param (\Closure(TParams...): array)|array $tag Tag(s) used by the
      *        activation / unregistration APIs (`activateDeferredByTags`,
      *        `activateDeferredByTagPattern`, `unregisterByTags`,
@@ -269,29 +274,17 @@ abstract class BaseHookAttribute
      * * If the trigger already fired (`did_action($triggerHook) >= 1 || did_filter($triggerHook) >= 1`) the entry is activated immediately.
      * ! The trigger is resolved **once**, at registration
      * ! A trigger that never fires leaves the entry deferred forever, silently.
+     * ! Subject to deferRegister mechanism, earlier activation via manual deferred activation api before trigger hook fire will evaluate `registerIf`.
+     * ! Scheduler/listener can be removed alongside deferred registration via `unregisterDeferredBy*()` or `unregisterDeferredBy*InLiveInstance()` methods depending on registry path.
      *
-     * @param bool $deferRegister Hold the registration in the deferred pool
-     *        until it is activated explicitly (`activateDeferredByHook`,
-     *        `activateDeferredByClass`, `activateDeferredByCallable`,
-     *        `activateDeferredByTags`, `activateDeferredByNamespace`,
-     *        `activateDeferredByHookPattern`, `activateDeferredByTagPattern`).
+     * @param bool $deferRegister Hold the registration in the deferred pool until it is activated explicitly `activateDeferredBy*()`
      * * Forced to `true` whenever `$deferRegisterUntilHook` is set.
-     * * `registerIf` is re-evaluated at activation time (not only at
-     *   registration time).
-     * * Runtime path: activated through the owner-scoped
-     *   `activateDeferredByHookInLiveInstance()`,
-     *   `activateDeferredByHookPatternInLiveInstance()`,
-     *   `activateDeferredByTagsInLiveInstance()`,
-     *   `activateDeferredByTagPatternInLiveInstance()`,
-     *   `activateDeferredByCallableInLiveInstance()`, or
-     *   `activateDeferredByClassInLiveInstance()` family (or automatically
-     *   when `$deferRegisterUntilHook` is also set).
-     * ! A deferred entry that nothing activates never registers; no warning is
-     * ! emitted.
+     * * `registerIf` is re-evaluated at activation time (not only at registration time).
+     * * Runtime path: activated through the owner-scoped `activateDeferredBy*InLiveInstance()`
+     * ! A deferred entry that nothing activates never registers; no warning is emitted.
      *
-     * @param bool $once Consume the registration on first dispatch.
-     * * Consumed on **any** dispatch attempt: gate `false`, gate error, handler
-     *   exception — all consume. A once-hook is never retried.
+     * @param bool $once Consume the registration on first invoker/hook dispatch.
+     * * Consumed on **any** dispatch attempt: gate `false`, gate error, handler exception — all consume. A once-hook is never retried.
      * * The invoker becomes logically inert immediately (internal `consumed`
      *   flag), while the **physical** `remove_action()` may be deferred to a
      *   temporary `all` hook. This avoids corrupting `WP_Hook`'s iteration when
@@ -305,17 +298,14 @@ abstract class BaseHookAttribute
      * @param (\Closure(TParams...): void)|null $onUnregisterDo Cleanup side effect for live wordpress registration:
      * !        fired once when the invoker object is released (its PHP
      * !       `__destruct()`): after an explicit unregister, or its removal is flushed out of `$wp_filter`.
-     * * **No hook arguments**: parameters resolve from the DI container, then
-     *   defaults — exactly like `$registerIf`.
-     * * Resolution is lazy and both resolution and execution are guarded: a
-     *   broken cleanup closure is logged and never aborts registration or the
-     *   destructor.
+     * * **No hook arguments**: parameters resolve from the DI container, then defaults — exactly like `$registerIf`.
+     * * Resolution is lazy and both resolution and execution are guarded: a broken cleanup closure is logged and never aborts registration or the destructor.
      * * Deferred entries activate at activation time, failed registerIf gate for InstanceRegistry will never activate it
      * * If registered on hook `shutdown`, it's noop, registry internally guard using this condition.
      * ! The instance registry binds the cleanup to the invoker, not the owner:
      * ! if the owner dies first the chain event command cleanup still runs from the invoker's
      * ! destructor.
-     * ! This assume no application smell code mutate global $wp_filter directly
+     * ! Some 3rd party plugins that touch global $wp_filter potentially can retain refCount of invoker, manual remove_all_*() won't guarantee OnUnregisterDo could run.
      * 
      * @param (\Closure(DeferredRegistrationInfoDTO|TParams...): void)|null $debugDeferredRegistration
      *   Observability probe for the deferred-pool lifecycle. Invoked with {@see DeferredRegistrationInfoDTO}
@@ -371,7 +361,7 @@ abstract class BaseHookAttribute
         public readonly ?\Closure $registerIf = null,
         public readonly array|\Closure $tag = [],
         public readonly string|\Closure|null $deferRegisterUntilHook = null,
-        public private(set) bool $deferRegister = false,
+        public protected(set) bool $deferRegister = false,
         public readonly bool $once = false,
         public readonly ?\Closure $onUnregisterDo = null,
         public readonly ?\Closure $debugDeferredRegistration = null,

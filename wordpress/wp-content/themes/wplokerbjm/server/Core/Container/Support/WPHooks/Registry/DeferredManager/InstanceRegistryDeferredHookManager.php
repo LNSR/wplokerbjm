@@ -114,6 +114,11 @@ class InstanceRegistryDeferredHookManager
         return $before - $this->deferredCount($instance);
     }
 
+    public function releaseAllBookkeeping(): void
+    {
+        $this->deferredHandlers = new \WeakMap();
+    }
+
     /**
      * Activate deferred entries for one callable target of a live instance.
      *

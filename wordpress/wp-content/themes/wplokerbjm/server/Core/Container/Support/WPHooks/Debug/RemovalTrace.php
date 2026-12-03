@@ -17,7 +17,7 @@ final class RemovalTrace
     /**
      * @return list<string> Human-readable frames, newest call first.
      */
-    public static function capture(int $limit = 25): array
+    public static function capture(int $limit = 30): array
     {
         $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, $limit);
         $trace = [];

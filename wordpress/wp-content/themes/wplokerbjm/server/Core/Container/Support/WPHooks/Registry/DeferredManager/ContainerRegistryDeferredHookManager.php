@@ -112,6 +112,15 @@ class ContainerRegistryDeferredHookManager
         $entry->setOnEntryRemovalCallback($this->entryRemovalCommand);
     }
 
+    public function releaseAllBookkeeping(): void
+    {
+        if (empty($this->deferredHandlers)) return;
+        foreach ($this->deferredHandlers as $entry) {
+            $entry->releaseFromPool();
+        }
+        $this->deferredHandlers = [];
+    }
+
 
     /**
      * Activate all deferred handlers registered for a specific WordPress hook.

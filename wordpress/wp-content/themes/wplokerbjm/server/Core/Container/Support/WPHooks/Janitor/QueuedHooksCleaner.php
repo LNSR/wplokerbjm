@@ -82,8 +82,8 @@ class QueuedHooksCleaner
 
                 public function __construct(
                     private HookLoggerInterface $logger,
-                    private string $outerclass,
-                    private string $outerProperty
+                    public readonly string $outerclass,
+                    public readonly string $outerProperty
                 ) {
                     self::$queuedRemovalEntry ??= new \WeakMap();
                 }
@@ -94,7 +94,11 @@ class QueuedHooksCleaner
                     try {
                         $this->dispatchDepth++;
                         $this->schedulerCleanerDispatched = $this->allHookActionCommand('has');
-                        if (\count(self::$queuedRemovalEntry) === 0) return;
+                        if (\count(self::$queuedRemovalEntry) === 0) {
+                            $this->allHookActionCommand('remove');
+                            $this->schedulerCleanerDispatched = false;
+                            return;
+                        }
                         $invoker = null;
                         if (
                             array_key_exists(0, $args)

@@ -467,7 +467,7 @@
       >
         <div class="swiper-wrapper">
           {#each swiperManager.virtualIndexes as idx (idx)}
-            {let job: JobCardProps['jobdata'] = $derived(sortedJobs[idx])}
+            {const job: JobCardProps['jobdata'] = sortedJobs[idx]}
             <div
               class="swiper-slide min-w-0"
               data-swiper-slide-index={idx}

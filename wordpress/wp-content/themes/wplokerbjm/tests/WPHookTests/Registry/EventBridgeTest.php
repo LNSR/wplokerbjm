@@ -37,6 +37,7 @@ final class EventBridgeTest extends WplokerbjmTestCase
         $planProvider = new WPHookPlanProvider($container);
         $targetResolver = new ContainerRegistryHookTargetResolver();
         $entriesIndexer = new EntriesIndexer();
+        $cleaner = new QueuedHooksCleaner();
         $deferredManager = new ContainerRegistryDeferredHookManager($planProvider, $targetResolver, $entriesIndexer);
         $registry = new WPHooksContainerRegistry(
             $container,
@@ -44,15 +45,16 @@ final class EventBridgeTest extends WplokerbjmTestCase
             $planProvider,
             $deferredManager,
             $targetResolver,
-            $this->queuedHooksCleaner = new QueuedHooksCleaner(),
+            $this->queuedHooksCleaner = $cleaner,
             $entriesIndexer,
         );
 
         $registerAll = \Closure::bind(
-            static fn(WPHooksContainerRegistry $r, array $registrations): mixed => $r->registerAll($registrations),
+            static fn(WPHooksContainerRegistry $r, array $registrations) => $r->registerAll($registrations),
             null,
             WPHooksContainerRegistry::class,
         );
+
         $registerAll($registry, [[
             'class' => self::class,
             'method' => 'deferredBridgeTarget',

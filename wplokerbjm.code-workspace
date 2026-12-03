@@ -46,9 +46,10 @@
       "**/sveltekit/**": true,
       "**/wplokerbjm-post-automation/**": true,
     },
+    "php.completion.parameters": "parameters",
     "php.completion.showNamespaceLabel": true,
-    "php.completion.autoimport-docblock": "auto-import-grouped",
     "php.completion.autoimport": "auto-import-grouped",
+    "php.completion.showParameters": true,
     "php.mcp.enable": false,
     "php.format.codeStyle": "PER",
     "php.problems.exclude": {

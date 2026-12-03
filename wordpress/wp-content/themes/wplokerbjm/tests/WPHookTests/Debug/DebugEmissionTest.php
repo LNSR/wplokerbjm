@@ -280,6 +280,14 @@ final class DebugEmissionTest extends WplokerbjmTestCase
                 $entry->setOnEntryRemovalCallback($this->entriesIndexer->removeIndexes(...));
             }
 
+            public function releaseAllBookkeeping(): void
+            {
+                foreach ($this->deferredHandlers as $entry) {
+                    $entry->releaseFromPool();
+                }
+                $this->deferredHandlers = [];
+            }
+
             protected function gateDeferredActivation(DeferredHookEntryHandler $data): bool
             {
                 return true;
@@ -408,6 +416,14 @@ final class DebugEmissionTest extends WplokerbjmTestCase
             {
                 $this->entriesIndexer->setIndexes($entry);
                 $entry->setOnEntryRemovalCallback($this->entriesIndexer->removeIndexes(...));
+            }
+
+            public function releaseAllBookkeeping(): void
+            {
+                foreach ($this->deferredHandlers as $entry) {
+                    $entry->releaseFromPool();
+                }
+                $this->deferredHandlers = [];
             }
 
             protected function gateDeferredActivation(DeferredHookEntryHandler $data): bool

@@ -18,8 +18,8 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullH
  */
 final class ConditionEvaluator
 {
-    private static bool $shutdownPhase = false;
-    private static $shutdownRegistered = false;
+    public static bool $shutdownPhase = false;
+    public static $shutdownRegistered = false;
     /** @var \WeakReference<self> */
     private readonly \WeakReference $self;
     public function __construct(

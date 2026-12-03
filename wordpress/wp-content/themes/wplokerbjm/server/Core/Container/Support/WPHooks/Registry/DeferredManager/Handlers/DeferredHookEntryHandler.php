@@ -51,8 +51,8 @@ final class DeferredHookEntryHandler
      * Entry was removed from its deferred pool by the owning defer manager.
      */
     public private(set) bool $releasedFromPool = false;
-    private static bool $shutdownPhase = false;
-    private static bool $shutdownFunctionRegistered = false;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
 
 
     /**

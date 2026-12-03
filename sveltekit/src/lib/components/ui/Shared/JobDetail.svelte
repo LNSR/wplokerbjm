@@ -516,7 +516,7 @@
             class="mt-2 min-w-0 grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-4 text-sm md:text-base"
           >
             {#each ringkasanPekerjaan as row (row.label)}
-              {let Icon = $derived(row.icon)}
+              {const Icon = row.icon}
               <div class="max-w-full flex items-start gap-2">
                 {#if Icon}
                   <Icon
@@ -652,7 +652,7 @@
           class="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-x-6 gap-y-3 mt-4"
         >
           {#each contacts as contact (contact.label + contact.value)}
-            {let Icon = $derived(contact.icon)}
+            {const Icon = contact.icon}
             <li class="flex items-center">
               {#if Icon}
                 <Icon
@@ -697,7 +697,7 @@
           class="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-x-6 gap-y-4 mt-4"
         >
           {#each socialMediaItems as item (item.platform + item.username)}
-            {let Icon = $derived(item.icon)}
+            {const Icon = item.icon}
             <li class="flex items-center">
               {#if Icon}
                 <Icon

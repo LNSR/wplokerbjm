@@ -2,7 +2,6 @@
 
 namespace WPLokerBJM\Services\GraphQL;
 
-use ThemeData;
 use WPLokerBJM\Core\Wordpress\Theme\ThemeHooks;
 
 /**

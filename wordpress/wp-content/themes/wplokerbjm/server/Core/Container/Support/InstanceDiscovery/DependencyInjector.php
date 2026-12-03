@@ -44,15 +44,19 @@ class DependencyInjector
     /**
      * @var array<string, TSetterClosure>
      */
-    public private(set) array $cachedSetterClosure = [];
+    public protected(set) array $cachedSetterClosure = [];
     public const INJECT_ON = 'wplokerbjm_inject_on';
+    /** @var \WeakMap<AsInnerClass, bool> */
+    private \WeakMap $isInjecting; // prevent re-entrancy
 
     public function __construct(
         private readonly ContainerInterface $container,
         private readonly ScopeAccessFactory $scopeAccessFactory,
         private readonly PlanCache $planCache,
         private readonly PlanCompiler $planCompiler,
-    ) {}
+    ) {
+        $this->isInjecting = new \WeakMap();
+    }
 
     /**
      * Inject all #[Inject] properties on an existing child object.
@@ -63,17 +67,23 @@ class DependencyInjector
     #[Action(self::INJECT_ON, 10, 1)]
     public function injectOn(AsInnerClass $target, bool $forceNoCache = false): AsInnerClass
     {
-        $this->assertTarget($target);
-        $cacheKey = $target->ownershipPath;
-        $plan = $this->getOrCompilePlan($cacheKey, $target, $forceNoCache);
-        if ($plan['properties'] === [])
+        if (isset($this->isInjecting[$target]) && $this->isInjecting[$target] === true) return $target;
+        $this->isInjecting[$target] = true;
+        try {
+            $this->assertTarget($target);
+            $cacheKey = $target->ownershipPath;
+            $plan = $this->getOrCompilePlan($cacheKey, $target, $forceNoCache);
+            if ($plan['properties'] === [])
+                return $target;
+            $setterKey = $cacheKey . "\0" . $target::class;
+            $setter = $this->cachedSetterClosure[$setterKey] ??= ($this->scopeAccessFactory->createSetter)($target::class);
+
+            $setter($this->container, $target, $plan['properties']);
+
             return $target;
-        $setterKey = $cacheKey . "\0" . $target::class;
-        $setter = $this->cachedSetterClosure[$setterKey] ??= ($this->scopeAccessFactory->createSetter)($target::class);
-
-        $setter($this->container, $target, $plan['properties']);
-
-        return $target;
+        } finally {
+            $this->isInjecting[$target] = false;
+        }
     }
 
     /**

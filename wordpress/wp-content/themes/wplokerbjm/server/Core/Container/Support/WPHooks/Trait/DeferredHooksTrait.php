@@ -128,6 +128,10 @@ trait DeferredHooksTrait
         );
     }
 
+
+    abstract public function releaseAllBookkeeping(): void;
+
+
     /**
      * Activate deferred entries identified by the supplied keys.
      *
