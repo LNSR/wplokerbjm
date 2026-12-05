@@ -923,9 +923,17 @@ class WPHooksInstanceRegistry
     ): void {
         $isDeferred = $entryMeta->deferRegister || $entryMeta->deferRegisterUntilHook !== null;
 
+        /**
+         * Attribute closures are templates shared by cached metadata. Fork them
+         * per live registration so sibling instances (and repeated cache hits)
+         * never share closure-local static state.
+         * @var \WeakMap<\Closure, array<int, \Closure>> $forks
+         */
+        $forks = new \WeakMap();
+
         if (!$isDeferred) {
             $gatePassed = $this->provider->evaluateRegistrationGate(
-                $entryMeta->registerIf,
+                $entryMeta->registerIf instanceof \Closure ? $this->forkClosure($entryMeta->registerIf, $entryMeta, $forks) : $entryMeta->registerIf,
                 $entryMeta->registerIfParams ?? $this->provider->buildCallablePlan($entryMeta->registerIf instanceof \Closure ? $entryMeta->registerIf : null),
                 $entryMeta->targetName,
                 $instance
@@ -943,7 +951,7 @@ class WPHooksInstanceRegistry
         }
 
         try {
-            [$handler, $record] = $this->createHandlerAndEntry($entryMeta, $instance, $attributeIndex, $isDeferred);
+            [$handler, $record] = $this->createHandlerAndEntry($entryMeta, $instance, $attributeIndex, $isDeferred, $forks);
         } catch (\Throwable $e) {
             $this->logger->error(
                 __METHOD__,
@@ -954,9 +962,14 @@ class WPHooksInstanceRegistry
         }
 
         if ($isDeferred) {
+            $deferUntil = $entryMeta->deferRegisterUntilHook;
+            if ($deferUntil instanceof \Closure) {
+                $deferUntil = $this->forkClosure($deferUntil, $entryMeta, $forks);
+            }
+
             $this->instanceRegistryDeferredHookManager->deferManualRegistration(
                 entry: $record,
-                deferRegisterUntilHook: $entryMeta->deferRegisterUntilHook,
+                deferRegisterUntilHook: $deferUntil,
                 activateEntry: $this->activateRuntimeEntry
             );
         } else {
@@ -965,6 +978,20 @@ class WPHooksInstanceRegistry
             $weakRefRecord = \WeakReference::create($record);
             $this->entriesByInvokers[$handler] = $weakRefRecord;
         }
+    }
+
+    /**
+     * Build a per-registration closure forker. The returned callable memoizes
+     * one fork per metadata slot, so all evaluation points of the same
+     * registration (registration gate, deferred gate, executeIf, cleanup)
+     * share that registration's static state.
+     * @param \WeakMap<\Closure, array<int, \Closure>> $forks
+     * @return \Closure
+     */
+    private function forkClosure(\Closure $template, InstanceHookMetadata $registration, \WeakMap &$forks): \Closure
+    {
+        if (!isset($forks[$template])) $forks[$template] = [];
+        return $forks[$template][spl_object_id($registration)] ??= clone $template;
     }
 
     /**
@@ -981,16 +1008,18 @@ class WPHooksInstanceRegistry
      *
      * Static tags and a tag closure are normalized/resolved per registration,
      * so cached metadata stays safe for instance-specific tags.
-     *
+     * @param \WeakMap<\Closure, array<int, \Closure>> $forks
      * @return array<int, string>
      */
-    private function resolveInstanceTags(InstanceHookMetadata $metadata, object $instance): array
+    private function resolveInstanceTags(InstanceHookMetadata $metadata, object $instance, \WeakMap $forks): array
     {
         if ($metadata->tagCallable === null) return HookTagUtilities::normalizeTags($metadata->tags ?? []);
 
+        $tagCallable = $this->forkClosure($metadata->tagCallable, $metadata, $forks);
+
         return HookTagUtilities::normalizeTags(
             $this->provider->resolveTagCallable(
-                $metadata->tagCallable,
+                $tagCallable,
                 $metadata->tagCallableParams ?? [],
                 $metadata->targetName,
                 $instance,
@@ -1003,17 +1032,20 @@ class WPHooksInstanceRegistry
      *
      * Cached metadata keeps the raw closure and its callable plan, so sibling
      * instances never inherit the first instance's resolved hook name.
+     * @param \WeakMap<\Closure, array<int, \Closure>> $forks
      */
-    private function resolveInstanceHookName(InstanceHookMetadata $metadata, object $instance): string
+    private function resolveInstanceHookName(InstanceHookMetadata $metadata, object $instance, \WeakMap $forks): string
     {
         if (!$metadata->hook instanceof \Closure) return $metadata->hook;
+
+        $hook = $this->forkClosure($metadata->hook, $metadata, $forks);
 
         $ownerLabel = $instance instanceof ModuleHookMetadata
             ? $instance->outerClassString . '->' . $instance->identifier
             : $instance::class;
 
         return $this->provider->resolveHookName(
-            $metadata->hook,
+            $hook,
             $metadata->hookParams ?? [],
             $ownerLabel . '->' . $metadata->targetName,
             $instance,
@@ -1022,6 +1054,7 @@ class WPHooksInstanceRegistry
 
     /**
      * @param bool $isDeferred
+     * @param \WeakMap<\Closure, array<int, \Closure>> $forks
      * @return array{
      *  HookInvoker, 
      *  ($isDeferred is true ? DeferredHookEntryHandler : RuntimeRegistryHandlerEntry)
@@ -1031,11 +1064,20 @@ class WPHooksInstanceRegistry
         InstanceHookMetadata $metadata,
         object $instance,
         int $attributeIndex,
-        bool $isDeferred = false
+        bool $isDeferred,
+        \WeakMap $forks
     ): array {
         $weakRef = \WeakReference::create($instance);
-        $hookName = $this->resolveInstanceHookName($metadata, $instance);
-        $resolvedTags = $this->resolveInstanceTags($metadata, $instance);
+        $hookName = $this->resolveInstanceHookName($metadata, $instance, $forks);
+        $resolvedTags = $this->resolveInstanceTags($metadata, $instance, $forks);
+
+        $registerIf = $metadata->registerIf instanceof \Closure ? $this->forkClosure($metadata->registerIf, $metadata, $forks) : null;
+        $executeIf = $metadata->executeIf instanceof \Closure ? $this->forkClosure($metadata->executeIf, $metadata, $forks) : null;
+        $onUnregisterDo = $metadata->onUnregisterDo instanceof \Closure ? $this->forkClosure($metadata->onUnregisterDo, $metadata, $forks) : null;
+        $debugDeferredRegistration = $metadata->debugDeferredRegistration instanceof \Closure ? $this->forkClosure($metadata->debugDeferredRegistration, $metadata, $forks) : null;
+        $debugLiveRegistration = $metadata->debugLiveRegistration instanceof \Closure ? $this->forkClosure($metadata->debugLiveRegistration, $metadata, $forks) : null;
+        $debugLiveUnregistration = $metadata->debugLiveUnregistration instanceof \Closure ? $this->forkClosure($metadata->debugLiveUnregistration, $metadata, $forks) : null;
+
         $hookKey = new HookKey(
             class: (string) \spl_object_id($instance),
             method: $metadata->targetName,
@@ -1054,18 +1096,18 @@ class WPHooksInstanceRegistry
                 visibility: $metadata->visibility,
                 type: $metadata->type,
                 acceptedArgs: $metadata->acceptedArgs,
-                executeIf: $metadata->executeIf,
+                executeIf: $executeIf,
                 hookPlanProvider: $this->provider,
                 executeIfParams: $metadata->executeIfParams,
                 hookArgNames: $metadata->hookArgNames,
                 once: $metadata->once,
-                onUnregisterDo: $metadata->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $metadata->onUnregisterDoParams,
-                debugDeferredRegistration: $metadata->debugDeferredRegistration,
+                debugDeferredRegistration: $debugDeferredRegistration,
                 debugDeferredRegistrationParams: $metadata->debugDeferredRegistrationParams,
-                debugLiveRegistration: $metadata->debugLiveRegistration,
+                debugLiveRegistration: $debugLiveRegistration,
                 debugLiveRegistrationParams: $metadata->debugLiveRegistrationParams,
-                debugLiveUnregistration: $metadata->debugLiveUnregistration,
+                debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $metadata->debugLiveUnregistrationParams,
                 logger: $this->logger,
             ),
@@ -1077,18 +1119,18 @@ class WPHooksInstanceRegistry
                 visibility: $metadata->visibility,
                 type: $metadata->type,
                 acceptedArgs: $metadata->acceptedArgs,
-                executeIf: $metadata->executeIf,
+                executeIf: $executeIf,
                 hookPlanProvider: $this->provider,
                 executeIfParams: $metadata->executeIfParams,
                 hookArgNames: $metadata->hookArgNames,
                 once: $metadata->once,
-                onUnregisterDo: $metadata->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $metadata->onUnregisterDoParams,
-                debugDeferredRegistration: $metadata->debugDeferredRegistration,
+                debugDeferredRegistration: $debugDeferredRegistration,
                 debugDeferredRegistrationParams: $metadata->debugDeferredRegistrationParams,
-                debugLiveRegistration: $metadata->debugLiveRegistration,
+                debugLiveRegistration: $debugLiveRegistration,
                 debugLiveRegistrationParams: $metadata->debugLiveRegistrationParams,
-                debugLiveUnregistration: $metadata->debugLiveUnregistration,
+                debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $metadata->debugLiveUnregistrationParams,
                 logger: $this->logger,
             ),
@@ -1101,12 +1143,12 @@ class WPHooksInstanceRegistry
                 priority: $metadata->priority,
                 acceptedArgs: $metadata->acceptedArgs,
                 tags: $resolvedTags,
-                registerIf: $metadata->registerIf,
+                registerIf: $registerIf,
                 registerIfParams: $metadata->registerIfParams,
-                executeIf: $metadata->executeIf,
+                executeIf: $executeIf,
                 executeIfParams: $metadata->executeIfParams,
                 once: $metadata->once,
-                onUnregisterDo: $metadata->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $metadata->onUnregisterDoParams,
                 key: $hookKey,
                 instance: $weakRef,
@@ -1119,12 +1161,12 @@ class WPHooksInstanceRegistry
                 priority: $metadata->priority,
                 acceptedArgs: $metadata->acceptedArgs,
                 tags: $resolvedTags,
-                registerIf: $metadata->registerIf,
+                registerIf: $registerIf,
                 registerIfParams: $metadata->registerIfParams,
                 once: $metadata->once,
-                executeIf: $metadata->executeIf,
+                executeIf: $executeIf,
                 executeIfParams: $metadata->executeIfParams,
-                onUnregisterDo: $metadata->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $metadata->onUnregisterDoParams,
                 hookKey: $hookKey,
                 owner: $weakRef,

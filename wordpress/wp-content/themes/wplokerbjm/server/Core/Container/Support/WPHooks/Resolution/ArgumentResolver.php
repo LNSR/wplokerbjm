@@ -9,6 +9,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Provider\CallableHookParams;
 use ReflectionFunction;
 use ReflectionNamedType;
 use RuntimeException;
+use ReflectionClass;
 
 /**
  * Runtime argument resolution for hook callables.
@@ -28,10 +29,17 @@ final class ArgumentResolver
      * @var \WeakMap<\Closure, array<class-string, \Closure>>
      */
     private \WeakMap $boundClosureCache;
+    /** @var \WeakMap<\Closure, array{
+     *  reflectionFunction: ReflectionFunction,
+     *  reflectionClass: ?ReflectionClass,
+     * }> 
+     */
+    private \WeakMap $cachedReflections;
 
     public function __construct(private readonly ContainerInterface $container)
     {
         $this->boundClosureCache = new \WeakMap();
+        $this->cachedReflections = new \WeakMap();
     }
 
     /**
@@ -41,14 +49,11 @@ final class ArgumentResolver
      */
     public function bindToTarget(\Closure $closure, array $plan, ?string $targetClass): \Closure
     {
-        if ($targetClass === null) {
-            return $closure;
-        }
+        if ($targetClass === null) return $closure;
 
         if (!isset($this->boundClosureCache[$closure])) $this->boundClosureCache[$closure] = [];
 
-        return $this->boundClosureCache[$closure][$targetClass]
-            ??= \Closure::bind($closure, null, $targetClass);
+        return $this->boundClosureCache[$closure][$targetClass] ??= \Closure::bind($closure, null, $targetClass);
     }
 
     /**
@@ -155,7 +160,8 @@ final class ArgumentResolver
      */
     private function resolveCallableFallback(\Closure $callable, string $label = '', ?object $instanceTarget = null): array
     {
-        $reflect = new ReflectionFunction($callable);
+        if (!isset($this->cachedReflections[$callable])) $this->cachedReflections[$callable] = [];
+        $reflect = $this->cachedReflections[$callable]['reflectionFunction'] ??= new ReflectionFunction($callable);
         $values = [];
 
         foreach ($reflect->getParameters() as $param) {
@@ -180,7 +186,7 @@ final class ArgumentResolver
 
             $className = null;
             if ($isSelf) {
-                $className = $reflect->getClosureScopeClass()?->getName();
+                $className = ($this->cachedReflections[$callable]['reflectionClass'] ??= $reflect->getClosureScopeClass())?->getName();
             } elseif ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
                 $className = $type->getName();
             }

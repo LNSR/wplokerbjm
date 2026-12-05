@@ -508,16 +508,20 @@ class ContainerRegistryDeferredHookManager
         );
     }
 
+    /**
+     * @param string|\Closure|null $deferRegisterUntilHook Optional pre-forked trigger closure/name; falls back to the registration value.
+     */
     public function deferRegistration(
         HookRegistration $registration,
         DeferredHookEntryHandler $entry,
         callable $activateEntry,
+        string|\Closure|null $deferRegisterUntilHook = null,
     ): void {
-        $triggerHook = $registration->deferRegisterUntilHook;
+        $triggerHook = $deferRegisterUntilHook ?? $registration->deferRegisterUntilHook;
         if ($triggerHook instanceof \Closure) {
             try {
                 $triggerHook = $this->planProvider->resolveHookName(
-                    $registration->deferRegisterUntilHook,
+                    $triggerHook,
                     $registration->deferRegisterUntilHookParams,
                     $entry->handler->label,
                     $registration->class
