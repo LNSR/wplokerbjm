@@ -578,6 +578,31 @@ final class WPHookPlanProviderTest extends WplokerbjmTestCase
         ));
     }
 
+    public function testForkClosureIsolatesStaticStateFromTemplateAndSiblings(): void
+    {
+        $template = static function (): int {
+            static $calls = 0;
+            return ++$calls;
+        };
+
+        $first = $this->provider->forkClosure($template, PlanProviderScope::class);
+        $second = $this->provider->forkClosure($template, PlanProviderScope::class);
+
+        self::assertNotSame($template, $first);
+        self::assertNotSame($first, $second);
+
+        self::assertSame(1, $first());
+        self::assertSame(2, $first());
+        self::assertSame(1, $second());
+        self::assertSame(2, $second());
+
+        self::assertSame(
+            0,
+            (new \ReflectionFunction($template))->getStaticVariables()['calls'] ?? null,
+            'Forking must leave the template closure untouched.',
+        );
+    }
+
     public function testExecuteIfInjectsSelfTypedTargetInstance(): void
     {
         $host = new class {

@@ -45,7 +45,8 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * declaring class, so `self::`, private constants and private static helpers of
  * that class are reachable.
  *
- * - Static variables inside the closure persist across all invocation cycles, good for case like execution count limiter that `once` couldn't provide.
+ * - Static variables inside the closure persist across all invocation cycles unless hook registration is retired, good for case like execution count limiter that `once` couldn't provide.
+ * - Both registries fork every attribute param closure per registration, so sibling instances/registrations get independent static storage while each registration keeps its state across fires/invocations/dispatch.
  * - First Class Callable aren't cacheable and will throw(VarExporter dependency Limitation).
  *
  * Closures execute in three very different moments:

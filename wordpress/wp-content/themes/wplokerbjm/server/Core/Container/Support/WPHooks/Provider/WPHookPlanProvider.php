@@ -88,6 +88,18 @@ class WPHookPlanProvider
     }
 
     /**
+     * Fork an attribute closure template into a registration-owned closure.
+     *
+     * The fork owns an isolated static-variable table copied from the template
+     * at call time. Registration code must use forks for attribute closures so
+     * sibling instances of the same class do not share their condition state.
+     */
+    public function forkClosure(\Closure $template, ?string $targetClass = null): \Closure
+    {
+        return $this->resolver->forkTemplate($template, $targetClass);
+    }
+
+    /**
      * @return CallablePlan
      */
     public function buildCallablePlanFromReflector(\ReflectionFunctionAbstract $reflect): array

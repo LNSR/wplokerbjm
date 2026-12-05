@@ -827,9 +827,16 @@ class WPHooksContainerRegistry
                 continue;
             }
 
+            /** @var array<string, \Closure> $forks */
+            $forks = [];
+            $fork = $this->createClosureForker($registration->class, $forks);
+
             try {
+                $registrationHook = $registration->hook instanceof \Closure
+                    ? ($fork('hook', $registration->hook) ?? $registration->hook)
+                    : $registration->hook;
                 $hookName = $this->planProvider->resolveHookName(
-                    $registration->hook,
+                    $registrationHook,
                     $registration->hookParams,
                     $registration->class . '::' . $registration->method,
                     $registration->class
@@ -847,7 +854,7 @@ class WPHooksContainerRegistry
             if ($registration->deferRegisterUntilHook === null && $registration->deferRegister === false) {
                 try {
                     $allowed = $this->planProvider->evaluateRegistrationGate(
-                        $registration->registerIf,
+                        $fork('registerIf', $registration->registerIf),
                         $registration->registerIfParams,
                         $registration->class . '::' . $registration->method,
                         $registration->class
@@ -872,9 +879,13 @@ class WPHooksContainerRegistry
             // list or a single callable returning the full resolved list.
             // Entries are normalized to strings (string | string-backed enum).
             try {
-                if ($registration->tagCallable !== null) {
+                $tagCallable = $registration->tagCallable !== null
+                    ? $fork('tagCallable', $registration->tagCallable)
+                    : null;
+
+                if ($tagCallable !== null) {
                     $resolvedTags = $this->planProvider->resolveTagCallable(
-                        $registration->tagCallable,
+                        $tagCallable,
                         $registration->tagCallableParams ?? [],
                         $registration->class . '::' . $registration->method,
                         $registration->class
@@ -895,7 +906,7 @@ class WPHooksContainerRegistry
                 continue;
             }
 
-            [$handler, $entry] = $this->createHandlerAndEntry($registration, $hookName, $resolvedTags);
+            [$handler, $entry] = $this->createHandlerAndEntry($registration, $hookName, $resolvedTags, $fork);
 
             if (!$registration->deferRegister && $registration->deferRegisterUntilHook === null && $entry instanceof ContainerRegistryHandlerEntry) {
                 try {
@@ -917,20 +928,58 @@ class WPHooksContainerRegistry
                     );
                 }
             } else {
+                $deferUntil = $registration->deferRegisterUntilHook;
+                if ($deferUntil instanceof \Closure) {
+                    $deferUntil = $fork('deferRegisterUntilHook', $deferUntil);
+                }
+
                 $this->containerRegistryDeferredHookManager->deferRegistration(
                     $registration,
                     $entry,
                     $this->activateEntry,
+                    $deferUntil,
                 );
             }
         }
     }
 
     /**
+     * Build a per-registration closure forker. Container registrations are
+     * normally distinct objects from the scanner cache, but forking makes the
+     * per-registration static-state contract explicit and keeps it intact when
+     * the same scanner/provider is reused by another registry instance.
+     *
+     * @param array<string, \Closure> $forks
+     * @return \Closure(string, ?\Closure): ?\Closure
+     */
+    private function createClosureForker(string $targetClass, array &$forks): \Closure
+    {
+        $provider = $this->planProvider;
+
+        return static function (string $slot, ?\Closure $template) use ($provider, $targetClass, &$forks): ?\Closure {
+            if ($template === null) {
+                return null;
+            }
+
+            return $forks[$slot] ??= $provider->forkClosure($template, $targetClass);
+        };
+    }
+
+    /**
      * @return array{HookInvoker, ContainerRegistryHandlerEntry|DeferredHookEntryHandler}
      */
-    private function createHandlerAndEntry(HookRegistration $registration, string $hookName, array $resolvedTags): array
-    {
+    private function createHandlerAndEntry(
+        HookRegistration $registration,
+        string $hookName,
+        array $resolvedTags,
+        \Closure $fork,
+    ): array {
+        $registerIf = $fork('registerIf', $registration->registerIf);
+        $executeIf = $fork('executeIf', $registration->executeIf);
+        $onUnregisterDo = $fork('onUnregisterDo', $registration->onUnregisterDo);
+        $debugDeferredRegistration = $fork('debugDeferredRegistration', $registration->debugDeferredRegistration);
+        $debugLiveRegistration = $fork('debugLiveRegistration', $registration->debugLiveRegistration);
+        $debugLiveUnregistration = $fork('debugLiveUnregistration', $registration->debugLiveUnregistration);
 
         $handler = $registration->target === 'method'
             ? HookInvoker::containerMethod(
@@ -943,17 +992,17 @@ class WPHooksContainerRegistry
                 visibility: $registration->visibility,
                 type: $registration->type,
                 acceptedArgs: $registration->acceptedArgs,
-                executeIf: $registration->executeIf,
+                executeIf: $executeIf,
                 executeIfParams: $registration->executeIfParams,
                 hookArgNames: $registration->hookArgs,
                 once: $registration->once,
-                onUnregisterDo: $registration->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $registration->onUnregisterDoParams,
-                debugDeferredRegistration: $registration->debugDeferredRegistration,
+                debugDeferredRegistration: $debugDeferredRegistration,
                 debugDeferredRegistrationParams: $registration->debugDeferredRegistrationParams,
-                debugLiveRegistration: $registration->debugLiveRegistration,
+                debugLiveRegistration: $debugLiveRegistration,
                 debugLiveRegistrationParams: $registration->debugLiveRegistrationParams,
-                debugLiveUnregistration: $registration->debugLiveUnregistration,
+                debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $registration->debugLiveUnregistrationParams,
                 logger: $this->logger,
             )
@@ -967,17 +1016,17 @@ class WPHooksContainerRegistry
                 visibility: $registration->visibility,
                 type: $registration->type,
                 acceptedArgs: $registration->acceptedArgs,
-                executeIf: $registration->executeIf,
+                executeIf: $executeIf,
                 executeIfParams: $registration->executeIfParams,
                 hookArgNames: $registration->hookArgs,
                 once: $registration->once,
-                onUnregisterDo: $registration->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $registration->onUnregisterDoParams,
-                debugDeferredRegistration: $registration->debugDeferredRegistration,
+                debugDeferredRegistration: $debugDeferredRegistration,
                 debugDeferredRegistrationParams: $registration->debugDeferredRegistrationParams,
-                debugLiveRegistration: $registration->debugLiveRegistration,
+                debugLiveRegistration: $debugLiveRegistration,
                 debugLiveRegistrationParams: $registration->debugLiveRegistrationParams,
-                debugLiveUnregistration: $registration->debugLiveUnregistration,
+                debugLiveUnregistration: $debugLiveUnregistration,
                 debugLiveUnregistrationParams: $registration->debugLiveUnregistrationParams,
                 logger: $this->logger,
             );
@@ -990,12 +1039,12 @@ class WPHooksContainerRegistry
                 priority: $registration->priority,
                 acceptedArgs: $registration->acceptedArgs,
                 tags: $resolvedTags,
-                registerIf: $registration->registerIf,
+                registerIf: $registerIf,
                 registerIfParams: $registration->registerIfParams,
-                executeIf: $registration->executeIf,
+                executeIf: $executeIf,
                 executeIfParams: $registration->executeIfParams,
                 once: $registration->once,
-                onUnregisterDo: $registration->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $registration->onUnregisterDoParams,
                 key: HookKey::fromRegistration($registration),
                 logger: $this->logger,
@@ -1007,12 +1056,12 @@ class WPHooksContainerRegistry
                 priority: $registration->priority,
                 acceptedArgs: $registration->acceptedArgs,
                 tags: $resolvedTags,
-                registerIf: $registration->registerIf,
+                registerIf: $registerIf,
                 registerIfParams: $registration->registerIfParams,
-                executeIf: $registration->executeIf,
+                executeIf: $executeIf,
                 executeIfParams: $registration->executeIfParams,
                 once: $registration->once,
-                onUnregisterDo: $registration->onUnregisterDo,
+                onUnregisterDo: $onUnregisterDo,
                 onUnregisterDoParams: $registration->onUnregisterDoParams,
                 logger: $this->logger,
             );

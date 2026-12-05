@@ -9,6 +9,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Provider\CallableHookParams;
 use ReflectionFunction;
 use ReflectionNamedType;
 use RuntimeException;
+use ReflectionClass;
 
 /**
  * Runtime argument resolution for hook callables.
@@ -28,10 +29,52 @@ final class ArgumentResolver
      * @var \WeakMap<\Closure, array<class-string, \Closure>>
      */
     private \WeakMap $boundClosureCache;
+    /** @var \WeakMap<\Closure, array{
+     *  reflectionFunction: ReflectionFunction,
+     *  reflectionClass: ?ReflectionClass,
+     * }> 
+     */
+    private \WeakMap $cachedReflections;
 
     public function __construct(private readonly ContainerInterface $container)
     {
         $this->boundClosureCache = new \WeakMap();
+        $this->cachedReflections = new \WeakMap();
+    }
+
+    /**
+     * Create an isolated copy of a closure template.
+     *
+     * `Closure::bind()` returns a new closure object and copies the template's
+     * current static-variable table into it. Each fork therefore owns its
+     * static storage; mutating one fork never reaches the template or a sibling
+     * fork. Keep the template inert — never invoke it.
+     *
+     * Object values already stored in a static variable are copied as object
+     * handles, and `use (&$var)` references stay shared. Use scalar or array
+     * values for per-registration state.
+     */
+    public function forkTemplate(\Closure $template, ?string $targetClass = null): \Closure
+    {
+        if (!isset($this->cachedReflections[$template])) $this->cachedReflections[$template] = [];
+
+        $reflection = $this->cachedReflections[$template]['reflectionFunction'] ??= new ReflectionFunction($template);
+        $scope = $targetClass ??
+            ($this->cachedReflections[$template]['reflectionClass'] ??= $reflection->getClosureScopeClass())?->getName();
+        $fork = \Closure::bind(
+            $template,
+            $reflection->getClosureThis(),
+            $scope,
+        );
+
+        if ($fork === null) {
+            throw new RuntimeException(sprintf(
+                'Cannot fork closure template for scope %s.',
+                $scope ?? 'unknown',
+            ));
+        }
+
+        return $fork;
     }
 
     /**
@@ -155,7 +198,8 @@ final class ArgumentResolver
      */
     private function resolveCallableFallback(\Closure $callable, string $label = '', ?object $instanceTarget = null): array
     {
-        $reflect = new ReflectionFunction($callable);
+        if (!isset($this->cachedReflections[$callable])) $this->cachedReflections[$callable] = [];
+        $reflect = $this->cachedReflections[$callable]['reflectionFunction'] ??= new ReflectionFunction($callable);
         $values = [];
 
         foreach ($reflect->getParameters() as $param) {
@@ -180,7 +224,7 @@ final class ArgumentResolver
 
             $className = null;
             if ($isSelf) {
-                $className = $reflect->getClosureScopeClass()?->getName();
+                $className = ($this->cachedReflections[$callable]['reflectionClass'] ??= $reflect->getClosureScopeClass())?->getName();
             } elseif ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
                 $className = $type->getName();
             }
