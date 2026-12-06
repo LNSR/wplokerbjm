@@ -10,7 +10,7 @@ use Psr\Container\ContainerInterface;
 use WPLokerBJM\Core\Container\Attributes\Injectable;
 use WPLokerBJM\Core\Container\Support\InstanceDiscovery\DependencyAutowireScanner;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceObjectCache, WPHooksInstanceRegistry};
-use \WPLokerBJM\Core\Container\Support\WPHooks\Registry\Resolver\{
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Resolver\{
     ContainerRegistryHookTargetResolver,
     InstanceRegistryRuntimeHookResolver,
 };
@@ -55,25 +55,24 @@ class Core implements DefinitionProviderInterface
         ]);
         $autoWiredDefinitions = $scanner->scanForAutowirableClasses();
 
-
-        $core = [
-            SharedLoggerAdapter::class => \DI\autowire(SharedLoggerAdapter::class),
-            HookLoggerInterface::class => \DI\get(SharedLoggerAdapter::class),
+        $sharedRegistryDeps = [
             QueuedHooksCleaner::class => \DI\autowire(QueuedHooksCleaner::class)->constructor(
                 \DI\get(HookLoggerInterface::class),
             ),
+            SharedLoggerAdapter::class => \DI\autowire(SharedLoggerAdapter::class),
+            HookLoggerInterface::class => \DI\get(SharedLoggerAdapter::class),
             WPHookPlanProvider::class => \DI\autowire(WPHookPlanProvider::class)->constructor(
                 \DI\get(ContainerInterface::class),
                 \DI\get(HookLoggerInterface::class),
             ),
+        ];
+
+        $containerRegistryDeps = [
             ContainerRegistryHookTargetResolver::class => \DI\autowire(ContainerRegistryHookTargetResolver::class)->constructor(
                 \DI\get(HookLoggerInterface::class),
             ),
-            InstanceRegistryRuntimeHookResolver::class => \DI\autowire(InstanceRegistryRuntimeHookResolver::class)->constructor(
-                \DI\get(HookLoggerInterface::class),
-            ),
             WPHooksScanner::class => \DI\autowire(WPHooksScanner::class)->constructor(
-                static fn(Container $c): callable => static fn(): array => array_values(
+                static fn(Container $c) => static fn() => array_values(
                     array_filter(
                         array_unique(
                             array_merge(
@@ -87,6 +86,28 @@ class Core implements DefinitionProviderInterface
                 \DI\get(WPHookPlanProvider::class),
                 $namespace,
                 static fn() => \defined('WPLOKERBJM_TEST_ENV') ? get_stylesheet_directory() . "/tests/cache" : get_stylesheet_directory() . "/cache",
+                \DI\get(HookLoggerInterface::class),
+            ),
+            ContainerRegistryDeferredHookManager::class => \DI\autowire(ContainerRegistryDeferredHookManager::class)->constructor(
+                \DI\get(WPHookPlanProvider::class),
+                \DI\get(ContainerRegistryHookTargetResolver::class),
+                static fn() => new EntriesIndexer(),
+                \DI\get(HookLoggerInterface::class),
+            ),
+            WPHooksContainerRegistry::class => \DI\autowire(WPHooksContainerRegistry::class)->constructor(
+                \DI\get(ContainerInterface::class),
+                \DI\get(WPHooksScanner::class),
+                \DI\get(WPHookPlanProvider::class),
+                \DI\get(ContainerRegistryDeferredHookManager::class),
+                \DI\get(ContainerRegistryHookTargetResolver::class),
+                \DI\get(QueuedHooksCleaner::class),
+                static fn() => new EntriesIndexer(),
+                \DI\get(HookLoggerInterface::class),
+            ),
+        ];
+
+        $instanceRegistryDeps = [
+            InstanceRegistryRuntimeHookResolver::class => \DI\autowire(InstanceRegistryRuntimeHookResolver::class)->constructor(
                 \DI\get(HookLoggerInterface::class),
             ),
             WPHooksInstanceObjectCache::class => \DI\autowire(WPHooksInstanceObjectCache::class)->constructor(
@@ -106,22 +127,12 @@ class Core implements DefinitionProviderInterface
                 \DI\get(WPHooksInstanceObjectCache::class),
                 \DI\get(HookLoggerInterface::class),
             ),
-            ContainerRegistryDeferredHookManager::class => \DI\autowire(ContainerRegistryDeferredHookManager::class)->constructor(
-                \DI\get(WPHookPlanProvider::class),
-                \DI\get(ContainerRegistryHookTargetResolver::class),
-                static fn() => new EntriesIndexer(),
-                \DI\get(HookLoggerInterface::class),
-            ),
-            WPHooksContainerRegistry::class => \DI\autowire(WPHooksContainerRegistry::class)->constructor(
-                \DI\get(ContainerInterface::class),
-                \DI\get(WPHooksScanner::class),
-                \DI\get(WPHookPlanProvider::class),
-                \DI\get(ContainerRegistryDeferredHookManager::class),
-                \DI\get(ContainerRegistryHookTargetResolver::class),
-                \DI\get(QueuedHooksCleaner::class),
-                static fn() => new EntriesIndexer(),
-                \DI\get(HookLoggerInterface::class),
-            ),
+        ];
+
+        $core = [
+            ...$sharedRegistryDeps,
+            ...$containerRegistryDeps,
+            ...$instanceRegistryDeps,
         ];
 
         return \array_merge($autoWiredDefinitions, $core, $this->dependencyService());

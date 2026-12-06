@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler;
 
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WeakReference;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\RemovalTrace;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\HookLoggerInterface;
@@ -49,9 +50,7 @@ final class DeferredSchedulerGuard
             self::$shutdownFunctionRegistered = true;
         }
         $this->weakSelf = $weakSelf = WeakReference::create($this);
-        \register_shutdown_function(static function () use ($weakSelf): void {
-            $weakSelf->get()?->warnIfLost();
-        });
+        \register_shutdown_function(static fn() => $weakSelf->get()?->warnIfLost());
     }
 
     public function __destruct()
@@ -84,7 +83,7 @@ final class DeferredSchedulerGuard
         }
 
         $callback = $this->callbackRef->get();
-        if ($callback instanceof DeferredScheduler && $this->schedulerIsRegistered($callback)) {
+        if ($callback instanceof DeferredScheduler && $callback->schedulerHookActionCommand('has')) {
             return;
         }
 
@@ -97,7 +96,7 @@ final class DeferredSchedulerGuard
             'deferredHook' => $entry->hook,
             'priority' => $entry->priority,
             'triggerHook' => $this->triggerHook,
-            'ownerClass' => $owner !== null ? $owner::class : null,
+            'ownerClass' => $owner !== null ? ($owner instanceof ModuleHookMetadata ? $owner->ownershipPath : $owner::class) : null,
             'entryStillPooled' => true,
             'schedulerPresent' => false,
         ];
@@ -106,13 +105,6 @@ final class DeferredSchedulerGuard
             $context['removalTrace'] = RemovalTrace::capture();
         }
 
-        $this->logger->warning(__METHOD__, 'Deferred hook scheduler was removed unexpectedly by a third party.', $context);
-    }
-
-    private function schedulerIsRegistered(DeferredScheduler $callback): bool
-    {
-        if (!\has_filter($this->triggerHook, $callback)) return false;
-
-        return true;
+        $this->logger->warning(__METHOD__, 'Deferred hook scheduler was removed unexpectedly by a third party, deferred entry left dormant for manual activation.', $context);
     }
 }

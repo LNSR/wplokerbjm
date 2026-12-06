@@ -38,7 +38,7 @@ class CachePurgeHandler
      * Registered only on hooks that carry post context.
      * @var class@anonymous::class
      */
-    #[Action('init', 10, 0, once: true)]
+    #[Action('init', acceptedArgs: 0, once: true)]
     public private(set) ?ModuleHookMetadata $invalidatePostCache {
         get {
             return $this->invalidatePostCache ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
@@ -50,30 +50,33 @@ class CachePurgeHandler
                     do_action(WPHooksInstanceRegistry::REGISTER_HOOKS, $this);
                 }
 
-                #[Action('wp_after_insert_post', 10, 4)]
+                #[Action('wp_after_insert_post', 10, 4, executeIf: static function (?self $self, \WP_Post $post) {
+                    return static::isValidPost($post, $self);
+                })]
                 public function onAfterInsertPost(int $postId, \WP_Post $post, bool $update, ?\WP_Post $postBefore): void
                 {
                     $this->invalidatePostOnce($post);
                 }
 
-                #[Action('before_delete_post', 10, 2)]
+                #[Action('before_delete_post', 10, 2, executeIf: static function (?self $self, \WP_Post $post) {
+                    return static::isValidPost($post, $self);
+                })]
                 public function onBeforeDeletePost(int $postId, \WP_Post $post): void
                 {
                     $this->invalidatePostOnce($post);
                 }
 
+                private static function isValidPost(\WP_Post $post, ?self $self): bool
+                {
+                    if ($self === null) return false;
+                    if ($post->post_type !== PostTypes::POST_TYPE_LOWONGAN || isset($self->snapshotPostID[$post->ID])) return false;
+                    return true;
+                }
+
                 private function invalidatePostOnce(\WP_Post $post): void
                 {
-                    if ($post->post_type !== PostTypes::POST_TYPE_LOWONGAN) {
-                        return;
-                    }
-
-                    $postId = (int) $post->ID;
-                    if (isset($this->snapshotPostID[$postId])) {
-                        return;
-                    }
-
                     try {
+                        $postId = $post->ID;
                         $this->snapshotPostID[$postId] = true;
                         Cache::deleteMultiple([
                             CacheKey::JOB_DATA_PREFIX . $postId,

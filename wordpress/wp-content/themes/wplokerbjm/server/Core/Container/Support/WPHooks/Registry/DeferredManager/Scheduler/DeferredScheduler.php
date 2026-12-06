@@ -6,6 +6,8 @@ namespace WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Sch
 
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
 use WPLokerBJM\Core\Container\Support\WPHooks\Trait\DeferredHooksTrait;
+use WPLokerBJM\Shared\Log\Logger;
+use WPLokerBJM\Shared\Utilities\SharedUtils;
 use WeakReference;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\HookLoggerInterface;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers\DeferredHookEntryHandler;
@@ -29,6 +31,7 @@ final class DeferredScheduler
     /** @var WeakReference<DeferredHookEntryHandler> */
     private DeferredSchedulerGuard $guard; // sole owner holder
     private int $dispatchDepth = 0;
+    public private(set) int $attemptCount = 0;
     public readonly string $deferredKey;
 
     /**
@@ -53,13 +56,12 @@ final class DeferredScheduler
     public function __invoke(mixed $value = null): mixed
     {
         if ($this->dispatchDepth > 0) return $value;
-
         try {
             $this->dispatchDepth++;
-
+            ++$this->attemptCount;
             $entry = $this->entry->get();
             if (!$entry instanceof DeferredHookEntryHandler) {
-                \remove_filter($this->triggerHook, $this, PHP_INT_MIN);
+                $this->schedulerHookActionCommand('remove');
                 return $value;
             }
 
@@ -67,10 +69,13 @@ final class DeferredScheduler
                 return $value;
             }
 
-            \remove_filter($this->triggerHook, $this, PHP_INT_MIN);
-
+            $this->schedulerHookActionCommand('remove');
             return $value;
         } finally {
+            SharedUtils::isDevelopment() && $this->logger->debug(__METHOD__, "Attempt to activate {$entry?->handler->label} from scheduler on hook: {$this->triggerHook}", [
+                'releasedFromPool' => $entry?->releasedFromPool,
+                'attemptCount' => $this->attemptCount,
+            ]);
             $this->dispatchDepth--;
         }
     }
@@ -82,9 +87,8 @@ final class DeferredScheduler
             return;
         }
 
-        $triggerHook = $this->triggerHook;
         $weakCallback = $this->self;
-        \add_filter($triggerHook, $this, PHP_INT_MIN, 1);
+        $this->schedulerHookActionCommand('add');
         $this->guard = $guard = new DeferredSchedulerGuard(
             $weakCallback,
             $this->logger,
@@ -94,10 +98,29 @@ final class DeferredScheduler
         );
 
         $onEntryRemoval = $this->onEntryRemoval;
-        $entry->setOnEntryRemovalCallback(static function (DeferredHookEntryHandler $entry) use ($triggerHook, $weakCallback, $onEntryRemoval): void {
+        $entry->setOnEntryRemovalCallback(static function (DeferredHookEntryHandler $entry) use ($weakCallback, $onEntryRemoval): void {
             $callback = $weakCallback->get();
-            if ($callback !== null && \has_filter($triggerHook, $callback)) \remove_filter($triggerHook, $callback, PHP_INT_MIN);
+            $callback?->schedulerHookActionCommand('remove');
             if ($onEntryRemoval !== null) $onEntryRemoval($entry);
         });
+    }
+
+    /** 
+     * @param 'add'|'remove'|'has' $command 
+     * @return bool
+     * */
+    public function schedulerHookActionCommand(string $command): bool
+    {
+        $priority = \PHP_INT_MIN;
+        switch ($command) {
+            case 'add':
+                return (bool) \add_filter($this->triggerHook, $this, $priority, 1);
+            case 'remove':
+                return (bool) \remove_filter($this->triggerHook, $this, $priority);
+            case 'has':
+                return (bool) \has_filter($this->triggerHook, $this, $priority);
+            default:
+                throw new \InvalidArgumentException('Argument $command only allow add, remove, has but got: ' . $command);
+        }
     }
 }

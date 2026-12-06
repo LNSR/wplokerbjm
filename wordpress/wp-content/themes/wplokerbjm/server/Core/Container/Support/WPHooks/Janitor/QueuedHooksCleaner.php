@@ -17,6 +17,7 @@ use WPLokerBJM\Shared\Utilities\SharedUtils;
  * The consumed flag already prevents re-firing, so the callback can
  * safely linger in $wp_filter until the next invoker order or beginning hook(all).
  * @link https://core.trac.wordpress.org/ticket/64653
+ * !Make sure only one shared instance
  */
 class QueuedHooksCleaner
 {
@@ -36,11 +37,9 @@ class QueuedHooksCleaner
                 $this->scheduler::$queuedRemovalEntry[$handler] = $entry;
 
                 /**
-                 * 'all' hook is the only place inbetween end of last priority hook stack and beginning of new named hook dispatch
-                 * * 'all' run before named hook
+                 * 'all' hook is the only place inbetween end of last priority hook stack and beginning of new named hook dispatch(when do_action/apply_filters are called).
                  */
                 !$this->scheduler->schedulerCleanerDispatched && $this->scheduler->allHookActionCommand('add');
-
                 break;
             default:
                 $result = $entry->unregister(UnregistrationSource::Cleaner);
@@ -51,7 +50,7 @@ class QueuedHooksCleaner
                         'resultUnregistration' => $result,
                         'hasCallbackRegisteredOnWordpress' => $hasCallbackRegistered,
                     ]);
-                } elseif (!$result && $hasCallbackRegistered) {
+                } else {
                     $this->scheduler::$queuedRemovalEntry[$handler] = $entry;
                     !$this->scheduler->schedulerCleanerDispatched && $this->scheduler->allHookActionCommand('add');
                 }
@@ -72,36 +71,43 @@ class QueuedHooksCleaner
      */
     protected private(set) ?object $scheduler = null {
         get {
-            return $this->scheduler ??= new class($this->logger, __CLASS__, __PROPERTY__) {
+            /**
+             * @suppresswarnings (PHP6608)
+             */
+            return $this->scheduler ??= new class($this->logger, __METHOD__ . '()') {
                 /** @var \WeakMap<HookInvoker, ContainerRegistryHandlerEntry|RuntimeRegistryHandlerEntry> */
                 public static \WeakMap $queuedRemovalEntry;
                 public private(set) bool $schedulerCleanerDispatched = false;
                 public const int HOOK_PRIORITY = \PHP_INT_MIN;
-
-                private int $dispatchDepth = 0;
+                /** @var \WeakMap<static, int> */
+                private static \WeakMap $dispatchDepth;
 
                 public function __construct(
                     private HookLoggerInterface $logger,
-                    public readonly string $outerclass,
-                    public readonly string $outerProperty
+                    public readonly string $outerGetterLabel,
                 ) {
                     self::$queuedRemovalEntry ??= new \WeakMap();
+                    self::$dispatchDepth ??= new \WeakMap();
                 }
 
                 public function __invoke(mixed ...$args): void
                 {
-                    if ($this->dispatchDepth > 0) return;
+                    if (\count(self::$queuedRemovalEntry) === 0) return;
+
+                    /**
+                     * Prevent global re-entrancy on 'all'
+                     * !Normally QueuedHooksCleaner on production should be singleton instance.
+                     */
+                    foreach (self::$dispatchDepth as $depth) {
+                        if ($depth > 0) return;
+                    }
+
                     try {
-                        $this->dispatchDepth++;
+                        self::$dispatchDepth[$this] = (self::$dispatchDepth[$this] ?? 0) + 1;
                         $this->schedulerCleanerDispatched = $this->allHookActionCommand('has');
-                        if (\count(self::$queuedRemovalEntry) === 0) {
-                            $this->allHookActionCommand('remove');
-                            $this->schedulerCleanerDispatched = false;
-                            return;
-                        }
                         $invoker = null;
                         if (
-                            array_key_exists(0, $args)
+                            \array_key_exists(0, $args)
                             && $args[0] instanceof HookInvoker
                         ) {
                             $invoker = $args[0];
@@ -116,23 +122,26 @@ class QueuedHooksCleaner
                             }
                             $hasCallbackRegistered = $entry->hasCallbackRegisteredOnWordpress();
                             $result = $entry->unregister(UnregistrationSource::Cleaner);
-
-                            SharedUtils::isDevelopment() && $this->logger->debug($this->outerclass . '::$' . $this->outerProperty . '::' . __FUNCTION__, 'Handler cleaned at: ', [
+                            $failureCount = $entry->unregistrationFailureCount;
+                            SharedUtils::isDevelopment() && $this->logger->debug($this->outerGetterLabel . '::' . __FUNCTION__, 'Handler cleaned at: ', [
                                 'CleanedEntryHandler' => $ivk->label,
                                 'CleanedAtInvokersLabel' => $invoker?->label
                                     ? "via {$invoker?->label} (" . ($invoker?->isDestructed ? 'via destructor' : 'via cleanup') . ")"
                                     : 'all-hook scheduler',
-                                'unregistrationFailureCount' => $entry->unregistrationFailureCount,
+                                'unregistrationFailureCount' => $failureCount >= 3 ? 'Reached maximum attempts(3). Entry discarded' : $failureCount,
                                 'hasCallbackRegisteredOnWordpressBeforeClean' => $hasCallbackRegistered,
                                 'CurrentHookContext' => \current_filter(),
                                 'resultUnregistration' => $result,
                             ]);
-                            if ($result || !$hasCallbackRegistered) unset(self::$queuedRemovalEntry[$ivk]);
+                            if ($result || !$hasCallbackRegistered || $entry->unregistrationFailureCount >= 3) {
+                                unset(self::$queuedRemovalEntry[$ivk]);
+                            }
                         }
                         if (\count(self::$queuedRemovalEntry) !== 0) return;
-                        if ($this->schedulerCleanerDispatched) $this->allHookActionCommand('remove') && $this->schedulerCleanerDispatched = false;
+                        // remove 'all' scheduler outside its own hook, happen on invoker adjacent priorities.
+                        if ($invoker instanceof HookInvoker) $this->removeScheduler(); 
                     } finally {
-                        $this->dispatchDepth--;
+                        self::$dispatchDepth[$this]--;
                     }
                 }
                 /** 
@@ -151,6 +160,13 @@ class QueuedHooksCleaner
                         default:
                             throw new \InvalidArgumentException('Argument $command only allow add, remove, has but got: ' . $command);
                     }
+                }
+
+                private function removeScheduler(): bool
+                {
+                    $result = $this->allHookActionCommand('remove');
+                    if ($result) $this->schedulerCleanerDispatched = false;
+                    return $result;
                 }
             };
         }

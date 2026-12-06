@@ -90,7 +90,12 @@ final class ArgumentResolver
                     && isset($hookArgs[$param->name])
                     && is_array($hookArgs[$param->name])
                 ) {
-                    array_push($values, ...$hookArgs[$param->name]);
+                    $bucket = $hookArgs[$param->name];
+                    $count = \count($bucket);
+                    for ($i = 0; $i < $count; $i++) {
+                        $values[] = &$hookArgs[$param->name][$i];
+                    }
+                    unset($bucket);
                 }
                 continue;
             }
@@ -99,7 +104,7 @@ final class ArgumentResolver
             // by name (e.g. `string $search` receives the handler's $search
             // argument), removing any scalar-ambiguity.
             if (isset($param->name) && array_key_exists($param->name, $hookArgs)) {
-                $values[] = $hookArgs[$param->name];
+                $values[] = &$hookArgs[$param->name];
                 continue;
             }
 
@@ -110,7 +115,7 @@ final class ArgumentResolver
              * null instead of constructing a replacement service.
              */
             if (($param->isSelf ?? false) && $instanceTarget !== null) {
-                $values[] = $instanceTarget;
+                $values[] = &$instanceTarget;
                 continue;
             }
 
@@ -172,7 +177,7 @@ final class ArgumentResolver
             // The live owner wins for self/static, even when the scope class
             // is registered as a transient container service.
             if ($isSelf && $instanceTarget !== null) {
-                $values[] = $instanceTarget;
+                $values[] = &$instanceTarget;
                 continue;
             }
 

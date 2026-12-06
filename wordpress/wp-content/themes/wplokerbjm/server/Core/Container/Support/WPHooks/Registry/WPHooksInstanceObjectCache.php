@@ -53,7 +53,7 @@ class WPHooksInstanceObjectCache
      * @param string|null $file file path cache to configure
      */
     public function __construct(
-        private ?string $file = null,
+        public protected(set) ?string $file = null,
         private readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
         $file !== null && $this->cacheState->loadCache();
@@ -78,7 +78,7 @@ class WPHooksInstanceObjectCache
                 /** @var TCache */
                 public array $loadedCache = [];
 
-                public function __construct(private readonly ?string $file) {}
+                public function __construct(private ?string &$file) {}
 
                 public function loadCache(): void
                 {

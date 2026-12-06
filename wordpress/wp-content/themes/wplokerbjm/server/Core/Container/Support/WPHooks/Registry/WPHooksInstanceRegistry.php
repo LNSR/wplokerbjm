@@ -488,11 +488,14 @@ class WPHooksInstanceRegistry
      *
      * @example
      * ```php
-     * $registry->activateDeferredByCallableInLiveInstance($this->onInit(...)); // FCC
-     * $registry->activateDeferredByCallableInLiveInstance($this->closure); // cached closure via property-hook
+     * $registry->activateDeferredByCallableInLiveInstance($this->onInit(...)); // FCC, resolver will normalize into [object, string] where object is owner and string is its member
      * $registry->activateDeferredByCallableInLiveInstance($this); // class its __invoke() itself
      * $registry->activateDeferredByCallableInLiveInstance([$this, 'invocableObject']); // invocable object via property slot
      * $registry->activateDeferredByCallableInLiveInstance([$this->instance, 'method']); // Array callable method
+     * $propertyHook {
+     *  get => $this->propertyHook ??= fn() => true; // resolver will get `{closure:FQCN::$member::get():line}`; MUST BE AN INSTANCE CLOSURE FOR DETECTING OWNER
+     * }
+     * $registry->activateDeferredByCallableInLiveInstance($this->propertyHook); // bounded instance closure to owner returned by PHP8.4 property-hook, resolver will try to reflect closure to get [owner its $this] and [property name] from **closure declared site**.
      * ```
      * @return int Number of newly activated registrations.
      */
@@ -754,11 +757,14 @@ class WPHooksInstanceRegistry
      * ! {@see self::unregisterDeferredByCallableInLiveInstance()} for the deferred pool.
      * @example
      * ```php
-     * $registry->unregisterByCallableInLiveInstance($this->onInit(...)); // FCC
-     * $registry->unregisterByCallableInLiveInstance($this->closure); // cached closure via property-hook
+     * $registry->unregisterByCallableInLiveInstance($this->onInit(...)); // FCC, resolver will normalize into [object, string] where object is owner and string is its member
      * $registry->unregisterByCallableInLiveInstance($this); // class its __invoke() itself
      * $registry->unregisterByCallableInLiveInstance([$this, 'invocableObject']); // invocable object via property slot
      * $registry->unregisterByCallableInLiveInstance([$this->instance, 'method']); // Array callable method
+     * $propertyHook {
+     *  get => $this->propertyHook ??= fn() => true; // resolver will get `{closure:FQCN::$member::get():line}`; MUST BE AN INSTANCE CLOSURE FOR DETECTING OWNER
+     * }
+     * $registry->unregisterByCallableInLiveInstance($this->propertyHook); // bounded instance closure to owner returned by PHP8.4 property-hook, resolver will try to reflect closure to get [owner its $this] and [property name] from **closure declared site**.
      * ```
      */
     #[Filter(self::UNREGISTER_BY_CALLABLE_IN_LIVE_INSTANCE)]
@@ -824,11 +830,14 @@ class WPHooksInstanceRegistry
      *        or an invokable object (targets its `__invoke`).
      * @example
      * ```php
-     * $registry->unregisterDeferredByCallableInLiveInstance($this->onInit(...)); // FCC
-     * $registry->unregisterDeferredByCallableInLiveInstance($this->closure); // cached closure via property-hook
+     * $registry->unregisterDeferredByCallableInLiveInstance($this->onInit(...)); // FCC, resolver will normalize into [object, string] where object is owner and string is its member
      * $registry->unregisterDeferredByCallableInLiveInstance($this); // class its __invoke() itself
      * $registry->unregisterDeferredByCallableInLiveInstance([$this, 'invocableObject']); // invocable object via property slot
      * $registry->unregisterDeferredByCallableInLiveInstance([$this->instance, 'method']); // Array callable method
+     * $propertyHook {
+     *  get => $this->propertyHook ??= fn() => true; // resolver will get `{closure:FQCN::$member::get():line}`; MUST BE AN INSTANCE CLOSURE FOR DETECTING OWNER
+     * }
+     * $registry->unregisterDeferredByCallableInLiveInstance($this->propertyHook); // bounded instance closure to owner returned by PHP8.4 property-hook, resolver will try to reflect closure to get [owner its $this] and [property name] from **closure declared site**.
      * ```
      * @return int Number of removed deferred registrations.
      */
@@ -985,10 +994,12 @@ class WPHooksInstanceRegistry
      * one fork per metadata slot, so all evaluation points of the same
      * registration (registration gate, deferred gate, executeIf, cleanup)
      * share that registration's static state.
+     * !Static variables declared inside closure, will be cloned per fork, and become unique/isolated per registration.
+     *
      * @param \WeakMap<\Closure, array<int, \Closure>> $forks
      * @return \Closure
      */
-    private function forkClosure(\Closure $template, InstanceHookMetadata $registration, \WeakMap &$forks): \Closure
+    private function forkClosure(\Closure $template, InstanceHookMetadata $registration, \WeakMap $forks): \Closure
     {
         if (!isset($forks[$template])) $forks[$template] = [];
         return $forks[$template][spl_object_id($registration)] ??= clone $template;
@@ -1185,7 +1196,7 @@ class WPHooksInstanceRegistry
      */
     private ?\Closure $activateRuntimeEntry = null {
         get {
-            if ($this->activateRuntimeEntry !== null && $this->self->get() === $this) return $this->activateRuntimeEntry;
+            if ($this->activateRuntimeEntry !== null) return $this->activateRuntimeEntry;
             $self = $this->self;
             return $this->activateRuntimeEntry = static function (DeferredHookEntryHandler $data) use ($self): bool {
                 $self = $self->get() ?? null;
@@ -1218,7 +1229,7 @@ class WPHooksInstanceRegistry
      */
     private ?\Closure $removeRuntimeHook = null {
         get {
-            if ($this->removeRuntimeHook !== null && $this->self->get() === $this) return $this->removeRuntimeHook;
+            if ($this->removeRuntimeHook !== null) return $this->removeRuntimeHook;
             $self = $this->self;
             return $this->removeRuntimeHook = static function (
                 HookInvoker $invoker,
@@ -1228,17 +1239,17 @@ class WPHooksInstanceRegistry
                 if ($self === null) return;
                 $entry = null;
 
-                static $handlerID = null;
-                if ($handlerID === \spl_object_id($invoker)) {
-                    $handlerID = null;
-                    return; // prevent same invoker double re-entrancy                
-                }
+                /** @var \WeakMap<HookInvoker, int> */
+                static $dispatchDepth = new \WeakMap();
+                if (isset($dispatchDepth[$invoker]) && $dispatchDepth[$invoker] >= 1) return; // prevent same invoker double re-entrancy
 
                 try {
+                    $dispatchDepth[$invoker] = ($dispatchDepth[$invoker] ?? 0) + 1;
                     $entry = isset($self->entriesByInvokers[$invoker])
                         ? $self->entriesByInvokers[$invoker]->get()
                         : null;
-                    if ($entry === null) return;
+                    if ($entry === null || $entry->releasedFromPool) return;
+                    $entry->releaseFromPool();
                     if (!$invokerDied) return;
 
                     if (SharedUtils::isDevelopment()) {
@@ -1248,8 +1259,7 @@ class WPHooksInstanceRegistry
                         ]);
                     }
                 } finally {
-                    $entry?->releaseFromPool();
-                    $handlerID = \spl_object_id($invoker);
+                    if (isset($dispatchDepth[$invoker])) $dispatchDepth[$invoker]--;
                 }
             };
         }

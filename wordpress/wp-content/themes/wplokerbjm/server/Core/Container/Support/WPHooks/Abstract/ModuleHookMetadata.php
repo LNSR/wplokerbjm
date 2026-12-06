@@ -9,6 +9,7 @@ use WPLokerBJM\Core\Container\Support\InstanceDiscovery\Abstract\AsInnerClass;
 use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
 
+use WPLokerBJM\Core\Container\Support\WPHooks\Trait\HandlerEntryTrait;
 use WPLokerBJM\Shared\Log\Logger;
 use WPLokerBJM\Core\Container\Attributes\Injectable;
 
@@ -90,23 +91,24 @@ abstract class ModuleHookMetadata
 
     /**
      *! NOTE: If you relying on this: Be careful, even module class itself can retain its own strong reference like
-     * @example:
      * ```php
-     * <?php
      * #[Injectable(skip: true)]
      * class ReferenceTest extends ModuleHookMetadata 
      * {
-     *      private \Closure $property {
-     *           get { $this->property ??= fn() => ... };
-     *      }
+     *    private \Closure $property {
+     *         get => $this->property ??= fn(): bool => true;
+     *    };
      * }
      * ```
      * this instance closure has `$this` reference from its own class
-     * it will take ZEND Engine for a while to collect cycle or you can just explicitly flush via \gc_collect_cycles() fn.
+     * it will take ZEND Engine for a while to collect cycle or you can just explicitly flush via `\gc_collect_cycles()` fn.
+     * **Treat this as fallback**, prefer explicit @see WPHooksInstanceRegistry::unregisterHooksOn()
      */
     public function __destruct()
     {
-        // formality, internal code WeakMap drop entries that automatically trigger unregistration via __destruct.
+        /**
+         * formality, internal code WeakMap drop entries that automatically trigger unregistration via @see HandlerEntryTrait::__destruct.
+         */
         \do_action(WPHooksInstanceRegistry::UNREGISTER_HOOKS, $this);
 
         if (!\is_callable($this)) return;

@@ -7,8 +7,10 @@ namespace WPLokerBJM\Core\Container\Attributes;
 use Attribute;
 use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{DeferredRegistrationInfoDTO, LiveRegistrationInfoDTO, LiveUnregistrationInfoDTO};
+use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
 use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\HookLoggerInterface;
+use WPLokerBJM\Core\Container\Support\WPHooks\Trait\HandlerEntryTrait;
 use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
 
 /**
@@ -201,6 +203,7 @@ abstract class BaseHookAttribute
      * * A `variadic` gate parameter whose name equals the handler's variadic
      *   parameter receives the whole remainder bucket (splatted).
      * * Must return `bool`; a non-bool result is a `RuntimeException`.
+     * * Forwarded hook arguments are passed by reference to the gate, so the gate *can* mutate the forwarded hook arguments when param is marked with **&** (USE WITH CAUTION).
      *
      * **Failure semantics — the important part:**
      * * gate returns `false` → handler skipped. With `once: true` the hook is
@@ -210,7 +213,6 @@ abstract class BaseHookAttribute
      *   through, actions are no-ops, and an ERROR is logged. A gate failure
      *   never falls through as `true`; with `once: true` the hook is consumed
      *   anyway, so that gate is never retried.
-     * * Attempting to mutate scalar hook arguments value won't work, because the arguments are passed by value except it's an object which its properties can be mutated.
      * ! Removing its own live registration during this gate evaluation will be scheduled at @see QueuedHooksCleaner.
      * * Keep side effect predictable and minimal, side effect for its own hook registration management it's intended.
      * 
@@ -296,17 +298,15 @@ abstract class BaseHookAttribute
      * * For deferred entries the counter starts at **activation**, not at
      *   declaration.
      * 
-     * @param (\Closure(TParams...): void)|null $onUnregisterDo Cleanup side effect for live wordpress registration:
-     * !        fired once when the invoker object is released (its PHP
-     * !       `__destruct()`): after an explicit unregister, or its removal is flushed out of `$wp_filter`.
-     * * **No hook arguments**: parameters resolve from the DI container, then defaults — exactly like `$registerIf`.
+     * @param (\Closure(TParams...): void)|null $onUnregisterDo Cleanup side effect for live wordpress registration or attached registration to $wp_filter:
+     * ! Fired once when @see HookInvoker::__destruct() runs, or after an explicit successful unregister @see HandlerEntryTrait::unregister(), or its removal is flushed out of `$wp_filter`.
+     * * **No hook arguments**: parameters resolve from the DI container, then defaults — exactly like other Closure params except `$executeIf`.
      * * Resolution is lazy and both resolution and execution are guarded: a broken cleanup closure is logged and never aborts registration or the destructor.
-     * * Deferred entries activate at activation time, failed registerIf gate for InstanceRegistry will never activate it
+     * * Deferred registration: its unregistration doesn't count (only for live `$wp_filter` registration).
      * * If registered on hook `shutdown`, it's noop, registry internally guard using this condition.
-     * ! The instance registry binds the cleanup to the invoker, not the owner:
-     * ! if the owner dies first the chain event command cleanup still runs from the invoker's
-     * ! destructor.
-     * ! Some 3rd party plugins that touch global $wp_filter potentially can retain refCount of invoker, manual remove_all_*() won't guarantee OnUnregisterDo could run.
+     * ! The instance registry binds the cleanup to the invoker/entry, not the owner:
+     * ! if the owner dies first the chain event command cleanup still runs from the registry entry @see HandlerEntryTrait::__destruct or @see ModuleHookMetadata::__destruct.
+     * ! Some 3rd party plugins that touch global `$wp_filter` potentially could retain refcount of invoker, manual remove_all_*() won't guarantee OnUnregisterDo could run deterministically.
      * 
      * @param (\Closure(DeferredRegistrationInfoDTO|TParams...): void)|null $debugDeferredRegistration
      *   Observability probe for the deferred-pool lifecycle. Invoked with {@see DeferredRegistrationInfoDTO}

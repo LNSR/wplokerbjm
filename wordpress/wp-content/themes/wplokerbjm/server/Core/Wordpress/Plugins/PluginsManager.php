@@ -305,7 +305,7 @@ class PluginsManager
                  */
                 #[Filter(
                     'option_active_plugins',
-                    0,
+                    1,
                     once: true,
                     registerIf: static function (): bool {
                         return !SharedUtils::isDevelopment();

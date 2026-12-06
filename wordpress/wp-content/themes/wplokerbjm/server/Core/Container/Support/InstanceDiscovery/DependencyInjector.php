@@ -46,7 +46,7 @@ class DependencyInjector
      */
     public protected(set) array $cachedSetterClosure = [];
     public const INJECT_ON = 'wplokerbjm_inject_on';
-    /** @var \WeakMap<AsInnerClass, bool> */
+    /** @var \WeakMap<AsInnerClass, int> */
     private \WeakMap $isInjecting; // prevent re-entrancy
 
     public function __construct(
@@ -67,9 +67,9 @@ class DependencyInjector
     #[Action(self::INJECT_ON, 10, 1)]
     public function injectOn(AsInnerClass $target, bool $forceNoCache = false): AsInnerClass
     {
-        if (isset($this->isInjecting[$target]) && $this->isInjecting[$target] === true) return $target;
-        $this->isInjecting[$target] = true;
+        if (isset($this->isInjecting[$target]) && $this->isInjecting[$target] >= 1) return $target;
         try {
+            $this->isInjecting[$target] = ($this->isInjecting[$target] ?? 0) + 1;
             $this->assertTarget($target);
             $cacheKey = $target->ownershipPath;
             $plan = $this->getOrCompilePlan($cacheKey, $target, $forceNoCache);
@@ -82,7 +82,7 @@ class DependencyInjector
 
             return $target;
         } finally {
-            $this->isInjecting[$target] = false;
+            if (isset($this->isInjecting[$target])) $this->isInjecting[$target]--;
         }
     }
 
@@ -593,9 +593,9 @@ class ScopeAccessFactory
      * 
      * @var TScopeAccessCallableResolver
      */
-    private Closure $callableResolver {
+    private ?Closure $callableResolver = null {
         get {
-            return $this->callableResolver ??= function (ContainerInterface $c, InjectionEntryDTO $entry): mixed {
+            return $this->callableResolver ??= static function (ContainerInterface $c, InjectionEntryDTO $entry): mixed {
                 /** @var array<string, TFactoryClosure> $closureFactoriesCache */
                 static $closureFactoriesCache = [];
 
@@ -642,10 +642,11 @@ class ScopeAccessFactory
      * @see ScopeAccessFactory::$callableResolver for Closure's parameters shape
      * @return TSetterClosure
      */
-    public private(set) Closure $createSetter {
+    public private(set) ?Closure $createSetter = null {
         get {
-            return $this->createSetter ??= function (string $scopeClass): Closure {
-                static $resolver = $this->callableResolver;
+            if ($this->createSetter !== null) return $this->createSetter;
+            $resolver = $this->callableResolver;
+            return $this->createSetter ??= static function (string $scopeClass) use ($resolver): Closure {
                 /**
                  * Prevent needlessly creation of Closure
                  * @var TSetterClosure 

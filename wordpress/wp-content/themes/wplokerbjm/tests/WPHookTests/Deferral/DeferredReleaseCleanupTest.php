@@ -212,7 +212,7 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
         unset($callback);
         $warnings = $this->warningRecords($logger);
         self::assertCount(1, $warnings);
-        self::assertSame('Deferred hook scheduler was removed unexpectedly by a third party.', $warnings[0]['message']);
+        self::assertSame('Deferred hook scheduler was removed unexpectedly by a third party, deferred entry left dormant for manual activation.', $warnings[0]['message']);
         self::assertSame('release_destination', $warnings[0]['context']['deferredHook']);
         self::assertSame('release_trigger', $warnings[0]['context']['triggerHook']);
         self::assertFalse($warnings[0]['context']['schedulerPresent']);
@@ -243,7 +243,7 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
 
         $warnings = $this->warningRecords($logger);
         self::assertCount(1, $warnings);
-        self::assertSame('Deferred hook scheduler was removed unexpectedly by a third party.', $warnings[0]['message']);
+        self::assertSame('Deferred hook scheduler was removed unexpectedly by a third party, deferred entry left dormant for manual activation.', $warnings[0]['message']);
         self::assertSame('inst_third_party_trigger', $warnings[0]['context']['deferredHook']);
         self::assertSame($service::class, $warnings[0]['context']['ownerClass']);
     }

@@ -216,11 +216,8 @@ class WPHooksContainerRegistry
      */
     public function initialize(): void
     {
-        if ($this->initialized) {
-            return;
-        }
+        if ($this->initialized) return;
         $this->registerAll($this->scanner->getHookRegistrations());
-
         $this->initialized = true;
     }
 
@@ -284,19 +281,22 @@ class WPHooksContainerRegistry
      *
      * @example
      * ```php
-     * $registry->activateDeferredByCallable($this->graphQL->setCacheHeader(...)); // FCC
+     * $registry->activateDeferredByCallable($this->graphQL->setCacheHeader(...)); // FCC, resolver will normalize into [FQCN, member]
      * $registry->activateDeferredByCallable([$this, 'method']); // array callable
      * $registry->activateDeferredByCallable([$this, 'invocableObject']); // invocable object via property slot
      * $registry->activateDeferredByCallable(GraphQLService::class . '::setCacheHeader'); // string
      * $registry->activateDeferredByCallable($this); // instance its own __invoke
-     * $registry->activateDeferredByCallable($this->closure); // cached closure via property-hook
+     * $propertyHook {
+     *  get => $this->propertyHook ??= static fn() => true; // resolver will get `{closure:FQCN::$member::get():line}`
+     * }
+     * $registry->activateDeferredByCallable($this->propertyHook); // closure returned by PHP 8.4 property-hook getter lexical scope, resolver will try to reflect closure to get [closure scope class name] and [property name] from **closure declared site**, producing [FQCN, member].
      * ```
+     * @note !object will be normalized as class-string
      *
      * @param HookTargetResolve $target First-class callable, array `[$object, 'method']`,
      *                                  string `'Class::method'`, or invokable property reference.
      * ! active all attribute attached to property or method
      * @api
-     * @return void
      * @throws \InvalidArgumentException If the target cannot be resolved to a valid class and member.
      */
     #[Filter(self::ACTIVATE_DEFERRED_BY_CALLABLE, 10, 1)]
@@ -400,13 +400,17 @@ class WPHooksContainerRegistry
      * ! sweep all attribute attached to property or method
      * @example
      * ```php
-     * $registry->unregisterDeferredByCallable($this->graphQL->setCacheHeader(...)); // FCC
+     * $registry->unregisterDeferredByCallable($this->graphQL->setCacheHeader(...)); // FCC, resolver will normalize into [FQCN, member]
      * $registry->unregisterDeferredByCallable([$this, 'method']); // array callable
      * $registry->unregisterDeferredByCallable([$this, 'invocableObject']); // invocable object via property slot
      * $registry->unregisterDeferredByCallable(GraphQLService::class . '::setCacheHeader'); // string
      * $registry->unregisterDeferredByCallable($this); // instance its own __invoke
-     * $registry->unregisterDeferredByCallable($this->closure); // cached closure via property-hook
+     * $propertyHook {
+     *  get => $this->propertyHook ??= static fn() => true; // resolver will get `{closure:FQCN::$member::get():line}`
+     * }
+     * $registry->unregisterDeferredByCallable($this->propertyHook); // closure returned by PHP 8.4 property-hook getter lexical scope, resolver will try to reflect closure to get [closure scope class name] and [property name] from **closure declared site**, producing [FQCN, member].
      * ```
+     * @note !object will be normalized as class-string
      * @param HookTargetResolve $target
      * @api
      */
@@ -514,13 +518,17 @@ class WPHooksContainerRegistry
      * ! pool.
      * @example
      * ```php
-     * $registry->unregisterByCallable($this->graphQL->setCacheHeader(...)); // FCC
+     * $registry->unregisterByCallable($this->graphQL->setCacheHeader(...)); // FCC, resolver will normalize into [FQCN, member]
      * $registry->unregisterByCallable([$this, 'method']); // array callable
      * $registry->unregisterByCallable([$this, 'invocableObject']); // invocable object via property slot
      * $registry->unregisterByCallable(GraphQLService::class . '::setCacheHeader'); // string
      * $registry->unregisterByCallable($this); // instance its own __invoke
-     * $registry->unregisterByCallable($this->closure); // cached closure via property-hook
+     * $propertyHook {
+     *  get => $this->propertyHook ??= static fn() => true; // resolver will get `{closure:FQCN::$member::get():line}`
+     * }
+     * $registry->unregisterByCallable($this->propertyHook); // closure returned by PHP 8.4 property-hook getter lexical scope, resolver will try to reflect closure to get [closure scope class name] and [property name] from **closure declared site**, producing [FQCN, member].
      * ```
+     * @note !object will be normalized as class-string
      * @api
      * @param HookTargetResolve $target
      */
@@ -721,16 +729,14 @@ class WPHooksContainerRegistry
      */
     private ?\Closure $activateEntry = null {
         get {
-            if ($this->activateEntry !== null && $this->self->get() === $this) return $this->activateEntry;
+            if ($this->activateEntry !== null) return $this->activateEntry;
             $self = $this->self;
             return $this->activateEntry = static function (DeferredHookEntryHandler $data) use ($self): bool {
                 $self = $self->get() ?? null;
                 if ($self === null) return false;
                 // Guard: skip if already activated
                 $uniqueKey = $data->toUniqueKey();
-                if (isset($self->handlers[$uniqueKey])) {
-                    return false;
-                }
+                if (isset($self->handlers[$uniqueKey])) return false;
                 $entry = $self->handlers[$uniqueKey] = ContainerRegistryHandlerEntry::fromDeferredEntry($data);
                 $weakRef = WeakReference::create($entry);
                 $self->entriesByInvokers[$data->handler] = $weakRef;
@@ -751,26 +757,24 @@ class WPHooksContainerRegistry
      */
     private ?\Closure $removeEntry = null {
         get {
-            if ($this->removeEntry !== null && $this->self->get() === $this) return $this->removeEntry;
+            if ($this->removeEntry !== null) return $this->removeEntry;
             $self = $this->self;
             return $this->removeEntry = static function (HookInvoker $invoker, bool $invokerDied = false) use ($self) {
                 $self = $self->get() ?? null;
                 if ($self === null) return;
                 $entry = null;
 
-                static $handlerID = null;
-                if ($handlerID === \spl_object_id($invoker)) {
-                    $handlerID = null;
-                    return; // prevent same invoker double re-entrancy
-                }
-
-                $handlerID = \spl_object_id($invoker);
+                /** @var \WeakMap<HookInvoker, int> */
+                static $dispatchDepth = new \WeakMap();
+                if (isset($dispatchDepth[$invoker]) && $dispatchDepth[$invoker] >= 1) return; // prevent same invoker double re-entrancy
                 try {
+                    $dispatchDepth[$invoker] = ($dispatchDepth[$invoker] ?? 0) + 1;
                     $entry = isset($self->entriesByInvokers[$invoker])
                         ? $self->entriesByInvokers[$invoker]->get()
                         : null;
 
-                    if ($entry === null) return;
+                    if ($entry === null || $entry->releasedFromPool) return;
+                    $entry->releaseFromPool();
                     if (!$invokerDied) return;
                     if (SharedUtils::isDevelopment()) {
                         if ($self->clearingAllBookkeeping) return;
@@ -779,8 +783,7 @@ class WPHooksContainerRegistry
                         ]);
                     }
                 } finally {
-                    $entry?->releaseFromPool();
-                    $handlerID = \spl_object_id($invoker);
+                    if (isset($dispatchDepth[$invoker])) $dispatchDepth[$invoker]--;
                 }
             };
         }
@@ -815,6 +818,12 @@ class WPHooksContainerRegistry
     private function registerAll(array $registrations): void
     {
         $normalizeTagValue = HookTagUtilities::normalizeTagValue(...);
+        /**
+         * Attribute closures are templates shared by cached metadata. Fork them
+         * per live registration so they never share closure static variable state.
+         * @var \WeakMap<\Closure, array<int, \Closure>> $forks
+         */
+        $forks = new \WeakMap();
         foreach ($registrations as $reg) {
             $registration = $reg instanceof HookRegistration ? $reg : HookRegistration::fromArray($reg);
 
@@ -826,13 +835,6 @@ class WPHooksContainerRegistry
                 );
                 continue;
             }
-
-            /**
-             * Attribute closures are templates shared by cached metadata. Fork them
-             * per live registration so they never share closure static variable state.
-             * @var \WeakMap<\Closure, array<int, \Closure>> $forks
-             */
-            $forks = new \WeakMap();
             try {
                 $registrationHook = $registration->hook instanceof \Closure
                     ? $this->forkClosure($registration->hook, $registration, $forks)
@@ -950,11 +952,12 @@ class WPHooksContainerRegistry
      * one fork per metadata slot, so all evaluation points of the same
      * registration (registration gate, deferred gate, executeIf, cleanup)
      * share that registration's static state.
+     * !Static variables declared inside closure, will be cloned per fork, and become unique/isolated per registration.
      *
      * @param \WeakMap<\Closure, array<int, \Closure>> $forks
      * @return \Closure
      */
-    private function forkClosure(\Closure $template, HookRegistration $hookRegistration, \WeakMap &$forks): \Closure
+    private function forkClosure(\Closure $template, HookRegistration $hookRegistration, \WeakMap $forks): \Closure
     {
         if (!isset($forks[$template])) $forks[$template] = [];
         return $forks[$template][\spl_object_id($hookRegistration)] ??= clone $template;

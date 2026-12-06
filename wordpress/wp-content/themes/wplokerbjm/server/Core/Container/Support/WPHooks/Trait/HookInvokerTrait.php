@@ -213,7 +213,7 @@ trait HookInvokerTrait
      */
     private readonly HookArgumentBag $argumentBag;
 
-    private function buildHookArgs(array $args): array
+    private function buildHookArgs(array &$args): array
     {
         return $this->argumentBag->named($args);
     }

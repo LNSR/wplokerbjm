@@ -79,9 +79,9 @@ class InstanceRegistryRuntimeHookResolver
             $instance = $reflection->getClosureThis();
             $targetName = $this->parsePropertyHookMemberName($reflection->getName()) ?? $reflection->getName();
             if ($instance === null) {
-                $this->logger->warning(
+                $this->logger->error(
                     self::class,
-                    'unregisterByCallableInLiveInstance() expects [$liveInstance, \'member\'], a first-class callable/property-hook closure bound to the live instance, or an invokable object.',
+                    '*ByCallableInLiveInstance() expects [$liveInstance, \'member\'], a first-class callable/property-hook closure bound to the live instance, or an invokable object.',
                 );
                 return [null, null];
             }
@@ -95,9 +95,9 @@ class InstanceRegistryRuntimeHookResolver
         }
 
         if (!is_object($instance) || !is_string($targetName) || $targetName === '') {
-            $this->logger->warning(
+            $this->logger->error(
                 self::class,
-                'unregisterByCallableInLiveInstance() expects [$liveInstance, \'member\'], a first-class callable/property-hook closure bound to the live instance, or an invokable object.',
+                '*ByCallableInLiveInstance() expects [$liveInstance, \'member\'], a first-class callable/property-hook closure bound to the live instance, or an invokable object.',
             );
 
             return [null, null];

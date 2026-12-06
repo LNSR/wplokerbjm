@@ -16,7 +16,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Provider\CallableHookParams;
 final readonly class HookArgumentBag
 {
     /**
-     * @param list<CallableHookParams> $hookArgNames
+     * @param list<CallableHookParams|string> $hookArgNames
      * @param 'action'|'filter' $type
      */
     public function __construct(
@@ -25,47 +25,54 @@ final readonly class HookArgumentBag
     ) {}
 
     /**
-     * Build named hook arguments for executeIf parameter resolution.
+     * Build named hook arguments referencing elements of $args for executeIf
+     * parameter resolution.
      *
      * @param array<int, mixed> $args
      * @return array<string, mixed>
      */
-    public function named(array $args): array
+    public function named(array &$args): array
     {
         $names = $this->hookArgNames;
-        if ($names === []) {
+        if ($names === [] || $args === []) {
             return [];
         }
 
-        if (is_string($names[0])) {
-            return \array_combine(\array_slice($names, 0, \count($args)), $args) ?: [];
+        if (\is_string($names[0])) {
+            /** @var list<string> $paramNames */
+            $paramNames = $names;
+
+            return $this->mapPositionalByRef($paramNames, $args);
         }
 
         /** @var list<string> $paramNames */
-        $paramNames = array_map(
+        $paramNames = \array_map(
             static fn(CallableHookParams $p): string => $p->name,
-            $names
+            $names,
         );
 
         $last = $names[\count($names) - 1];
 
         // Variadic is always the LAST parameter: forward the whole remainder
         // truthfully under its name — the caller decides what to do with it.
-        $lastIsVariadic = $last->isVariadic;
-        $lastName = $last->name;
-
-        if ($lastIsVariadic) {
+        if ($last->isVariadic) {
             $headCount = \count($paramNames) - 1;
-            $mapped = \array_combine(
-                \array_slice($paramNames, 0, \min($headCount, \count($args))),
-                \array_slice($args, 0, \min($headCount, \count($args)))
-            ) ?: [];
-            $mapped[$lastName] = \array_slice($args, $headCount);
+            $headNames = \array_slice($paramNames, 0, $headCount);
+            $named = $this->mapPositionalByRef($headNames, $args);
 
-            return $mapped;
+            $variadic = [];
+            $totalArgs = \count($args);
+            for ($i = $headCount; $i < $totalArgs; $i++) {
+                $variadic[] =& $args[$i];
+            }
+
+            $named[$last->name] = $variadic;
+            unset($variadic);
+
+            return $named;
         }
 
-        return \array_combine(\array_slice($paramNames, 0, \count($args)), $args) ?: [];
+        return $this->mapPositionalByRef($paramNames, $args);
     }
 
     /**
@@ -74,7 +81,7 @@ final readonly class HookArgumentBag
     public function variadicName(): ?string
     {
         $names = $this->hookArgNames;
-        if ($names === [] || is_string($names[0])) {
+        if ($names === [] || \is_string($names[0])) {
             return null;
         }
 
@@ -96,5 +103,25 @@ final readonly class HookArgumentBag
     public function passthrough(array $args): mixed
     {
         return $this->type === 'filter' && \array_key_exists(0, $args) ? $args[0] : null;
+    }
+
+    /**
+     * @param list<string> $paramNames
+     * @param array<int, mixed> $args
+     * @return array<string, mixed>
+     */
+    private function mapPositionalByRef(array $paramNames, array &$args): array
+    {
+        $named = [];
+
+        foreach ($paramNames as $index => $paramName) {
+            if (!\array_key_exists($index, $args)) {
+                break;
+            }
+
+            $named[$paramName] =& $args[$index];
+        }
+
+        return $named;
     }
 }

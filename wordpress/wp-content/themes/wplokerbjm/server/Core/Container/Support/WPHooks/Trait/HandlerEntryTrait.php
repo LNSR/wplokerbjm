@@ -52,28 +52,31 @@ trait HandlerEntryTrait
     {
         if (static::$shutdownPhase) return;
         $this->releaseFromPool();
+        $cb = $this->handler?->onUnregisterDoCallback ?? null;
+        if (is_callable($cb)) $cb();
     }
 
     public function register(): static
     {
-        if ($this->registered || $this->handler === null) return $this;
+        $handler = $this->handler;
+        if ($this->registered || $handler === null) return $this;
         match ($this->type) {
-            'action' => \add_action($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
-            'filter' => \add_filter($this->hook, $this->handler, $this->priority, $this->acceptedArgs),
+            'action' => \add_action($this->hook, $handler, $this->priority, $this->acceptedArgs),
+            'filter' => \add_filter($this->hook, $handler, $this->priority, $this->acceptedArgs),
         };
         $this->registered = true;
         try {
-            $this->handler->initOnUnregisterDoCallback();
+            $handler->initOnUnregisterDoCallback();
         } catch (\Throwable $e) {
             $this->logger->error(__METHOD__, 'Failed to prepare onUnregisterDo for ', [
-                'invokerLabel' => $this->handler->label,
+                'invokerLabel' => $handler->label,
                 'message' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
                 'file' => $e->getFile(),
                 'line' => $e->getLine(),
             ]);
         }
-        $this->handler->emitLiveDebug(LiveDebugPhase::Registered);
+        $handler->emitLiveDebug(LiveDebugPhase::Registered);
         return $this;
     }
 

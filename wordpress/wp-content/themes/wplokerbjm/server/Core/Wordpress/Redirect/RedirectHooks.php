@@ -21,7 +21,7 @@ class RedirectHooks
 
     #region Boot
 
-    #[Action(hook: 'init', once: true, deferRegisterUntilHook: 'init', registerIf: static function (): bool {
+    #[Action('template_redirect', 0, once: true, deferRegisterUntilHook: 'template_redirect', registerIf: static function (): bool {
         return self::shouldRegister();
     })]
     private function boot(): void
@@ -54,9 +54,10 @@ class RedirectHooks
      */
     #[Action(
         'template_redirect',
+        1,
         deferRegister: true,
         once: true,
-        executeIf: static function (self $self): bool {
+        registerIf: static function (self $self): bool {
             return !$self->shouldSkipRedirect() && !$self->isDraftPreviewRequest() && is_404() && is_singular(PostTypes::POST_TYPE_LOWONGAN);
         },
     )]
@@ -64,11 +65,6 @@ class RedirectHooks
     {
         status_header(410);
         wp_die('This job posting has been expired or removed.', 'Gone', ['response' => 410]);
-
-        // Other 404s: redirect to the headless Svelte frontend
-        $baseUrl = SharedUtils::headlessDomainRedirect();
-        wp_redirect(rtrim($baseUrl, '/') . '/', 302);
-        exit;
     }
 
     /**
@@ -78,9 +74,10 @@ class RedirectHooks
      */
     #[Action(
         'template_redirect',
+        2,
         deferRegister: true,
         once: true,
-        executeIf: static function (self $self): bool {
+        registerIf: static function (self $self): bool {
             return !$self->shouldSkipRedirect();
         },
     )]
@@ -114,7 +111,7 @@ class RedirectHooks
         $location = rtrim($baseUrl, '/') . $path . $query;
 
         wp_redirect($location, 302);
-        exit;
+        wp_die("Redirecting to " . $location, "Redirect to frontend", ['response' => 302]);
     }
     /**
      * Skip redirect logic for ACME challenge requests and AutoSSL probe user agents.
