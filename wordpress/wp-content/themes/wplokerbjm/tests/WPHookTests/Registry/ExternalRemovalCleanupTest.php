@@ -105,8 +105,11 @@ final class ExternalRemovalCleanupTest extends WplokerbjmTestCase
 
     public function testUnsetContainerRegistryRemoveWordpressBookkeeping(): void
     {
+        $count = 0;
         $registry = $this->createRegistry([
-            $this->registration('external_cleanup', 'onAlpha', 10)
+            $this->registration('external_cleanup', 'onAlpha', 10, ['onUnregisterDo' => static function () use (&$count) {
+                $count++;
+            }])
         ]);
         $registerRef = \WeakReference::create($registry);
         $registry->initialize();
@@ -114,14 +117,18 @@ final class ExternalRemovalCleanupTest extends WplokerbjmTestCase
         unset($registry);
         self::assertNull($registerRef->get(), 'the registry reference must be null');
         self::assertNull($this->findRegisteredHook('action', 'external_cleanup'), 'the registry must unregister all hooks when unset');
+        self::assertSame(1, $count, 'external removal must run the cleanup exactly once');
     }
     public function testUnsetInstanceRegistryRemoveWordpressBookkeeping(): void
     {
         $service = new class {
             public int $runs = 0;
+            public int $unregisterRuns = 0;
 
             #[Action('external_instance_hook', 10)]
-            #[Action('external_instance_hook', 20)]
+            #[Action('external_instance_hook', 20, onUnregisterDo: static function (?self $self) {
+                $self->unregisterRuns++;
+            })]
             public function onHook(): void
             {
                 $this->runs++;
@@ -135,6 +142,8 @@ final class ExternalRemovalCleanupTest extends WplokerbjmTestCase
         unset($registry);
         self::assertNull($registerRef->get(), 'the registry reference must be null');
         self::assertNull($this->findRegisteredHook('action', 'external_instance_hook'), 'the registry must unregister all hooks when unset');
+        self::assertSame(0, $service->runs, 'the hook must not be run');
+        self::assertSame(1, $service->unregisterRuns, 'external removal must run the cleanup exactly once');
     }
     public function testTransientContainerRegistryFromContainerCleansOnRelease(): void
     {
@@ -340,6 +349,162 @@ final class ExternalRemovalCleanupTest extends WplokerbjmTestCase
 
         self::assertSame([], $this->privateValue($registry, 'weakRegistry')[$service] ?? []);
         self::assertCount(0, $this->privateValue($registry, 'entriesByInvokers'));
+    }
+
+    public function testReconcileBookkeepingFullPoolCheckCleansContainerRegistryWhenInvokerRetained(): void
+    {
+        $cleanups = 0;
+
+        $registry = $this->createRegistry([
+            $this->registration('reconcile_container_hook', 'onAlpha', 10, [
+                'onUnregisterDo' => static function () use (&$cleanups): void {
+                    $cleanups++;
+                },
+            ]),
+        ]);
+        $registry->initialize();
+
+        $hook = $this->findRegisteredHook('action', 'reconcile_container_hook');
+        self::assertNotNull($hook);
+
+        // Hold a strong reference so __destruct() is not triggered on removal,
+        // and keep the named hook key in $GLOBALS['wp_filter'] so count($wp_filter) does not change.
+        $retainedCallable = $hook['callable'];
+        \add_action('reconcile_container_hook', static fn(): null => null, 99);
+        \remove_action('reconcile_container_hook', $retainedCallable, 10);
+
+        $indexer = $this->privateValue($registry, 'entriesIndexer');
+        self::assertCount(1, $this->privateValue($registry, 'handlers'));
+        self::assertCount(1, $this->privateValue($registry, 'entriesByInvokers'));
+        self::assertArrayHasKey('reconcile_container_hook', $indexer->byHook);
+
+        $result = $registry->reconcileBookkeeping(true);
+
+        self::assertSame(1, $result->liveRegistration);
+        self::assertSame(0, $result->deferredRegistrationScheduler);
+        self::assertSame(1, $cleanups);
+        self::assertSame([], $this->privateValue($registry, 'handlers'));
+        self::assertCount(0, $this->privateValue($registry, 'entriesByInvokers'));
+        self::assertSame([], $indexer->byHook);
+
+        // Subsequent forced full check is a no-op once reconciled.
+        $secondResult = $registry->reconcileBookkeeping(true);
+        self::assertSame(0, $secondResult->liveRegistration);
+
+        unset($retainedCallable);
+    }
+
+    public function testReconcileBookkeepingFullPoolCheckCleansInstanceRegistryWhenInvokerRetained(): void
+    {
+        $cleanups = 0;
+        $service = new class($cleanups) {
+            public function __construct(
+                private int &$cleanups
+            ) {}
+
+            #[Action('reconcile_instance_hook', 10, onUnregisterDo: static function (?self $self): void {
+                $self->cleanups++;
+            })]
+            public function onHook(): void {}
+        };
+
+        $registry = $this->instanceRegistry();
+        $registry->registerHooksOn($service);
+
+        $hook = $this->findRegisteredHook('action', 'reconcile_instance_hook');
+        self::assertNotNull($hook);
+
+        // Retain strong reference so the invoker stays alive after external removal.
+        $retainedCallable = $hook['callable'];
+        \add_action('reconcile_instance_hook', static fn(): null => null, 99);
+        \remove_action('reconcile_instance_hook', $retainedCallable, 10);
+
+        self::assertCount(1, $this->privateValue($registry, 'weakRegistry')[$service] ?? []);
+        self::assertCount(1, $this->privateValue($registry, 'entriesByInvokers'));
+
+        $result = $registry->reconcileBookkeeping(true);
+
+        self::assertSame(1, $result->liveRegistration);
+        self::assertSame(0, $result->deferredRegistrationScheduler);
+        self::assertSame(1, $cleanups);
+        self::assertSame([], $this->privateValue($registry, 'weakRegistry')[$service] ?? []);
+        self::assertCount(0, $this->privateValue($registry, 'entriesByInvokers'));
+
+        // Subsequent forced full check finds no remaining orphaned entries.
+        $secondResult = $registry->reconcileBookkeeping(true);
+        self::assertSame(0, $secondResult->liveRegistration);
+
+        unset($retainedCallable);
+    }
+
+    public function testWPHookDestructTriggersReconciliationOnContainerRegistryWhenInvokerRetained(): void
+    {
+        $cleanups = 0;
+
+        $registry = $this->createRegistry([
+            $this->registration('wp_hook_gc_container_action', 'onAlpha', 10, [
+                'onUnregisterDo' => static function () use (&$cleanups): void {
+                    $cleanups++;
+                },
+            ]),
+        ]);
+        $registry->initialize();
+
+        $hook = $this->findRegisteredHook('action', 'wp_hook_gc_container_action');
+        self::assertNotNull($hook);
+
+        // Hold a strong reference to the invoker so its own __destruct() does not fire.
+        $retainedCallable = $hook['callable'];
+        $wpHookRef = \WeakReference::create($GLOBALS['wp_filter']['wp_hook_gc_container_action']);
+        unset($hook);
+
+        \remove_all_actions('wp_hook_gc_container_action');
+
+        self::assertNull($wpHookRef->get(), 'WP_Hook must be collected to trigger wpHookDestructCommand');
+
+        $indexer = $this->privateValue($registry, 'entriesIndexer');
+        self::assertSame(1, $cleanups);
+        self::assertSame([], $this->privateValue($registry, 'handlers'));
+        self::assertCount(0, $this->privateValue($registry, 'entriesByInvokers'));
+        self::assertSame([], $indexer->byHook);
+
+        unset($retainedCallable);
+    }
+
+    public function testWPHookDestructTriggersReconciliationOnInstanceRegistryWhenInvokerRetained(): void
+    {
+        $cleanups = 0;
+        $service = new class($cleanups) {
+            public function __construct(
+                private int &$cleanups
+            ) {}
+
+            #[Action('wp_hook_gc_instance_action', 10, onUnregisterDo: static function (?self $self): void {
+                $self->cleanups++;
+            })]
+            public function onHook(): void {}
+        };
+
+        $registry = $this->instanceRegistry();
+        $registry->registerHooksOn($service);
+
+        $hook = $this->findRegisteredHook('action', 'wp_hook_gc_instance_action');
+        self::assertNotNull($hook);
+
+        // Hold a strong reference to the invoker so its own __destruct() does not fire.
+        $retainedCallable = $hook['callable'];
+        $wpHookRef = \WeakReference::create($GLOBALS['wp_filter']['wp_hook_gc_instance_action']);
+        unset($hook);
+
+        \remove_all_actions('wp_hook_gc_instance_action');
+
+        self::assertNull($wpHookRef->get(), 'WP_Hook must be collected to trigger wpHookDestructCommand');
+
+        self::assertSame(1, $cleanups);
+        self::assertSame([], $this->privateValue($registry, 'weakRegistry')[$service] ?? []);
+        self::assertCount(0, $this->privateValue($registry, 'entriesByInvokers'));
+
+        unset($retainedCallable);
     }
 
     public function testOwnerGoneCleanInstanceRegistryBookkeeping(): void

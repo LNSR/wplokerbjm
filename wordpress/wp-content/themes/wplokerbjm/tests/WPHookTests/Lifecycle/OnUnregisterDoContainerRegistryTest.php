@@ -260,6 +260,78 @@ final class OnUnregisterDoContainerRegistryTest extends WplokerbjmTestCase
         );
     }
 
+    public function testReentrantUnregisterDoesNotRunCleanupTwice(): void
+    {
+        $cleanups = 0;
+        $registry = null;
+        $registry = $this->createRegistry([
+            $this->registration([
+                'onUnregisterDo' => static function () use (&$cleanups, &$registry): void {
+                    $cleanups++;
+                    $registry?->unregisterByHook('on_unregister_hook');
+                },
+            ]),
+        ]);
+        $registry->initialize();
+
+        $registry->unregisterByHook('on_unregister_hook');
+
+        self::assertSame(1, $cleanups, 'reentrant unregister must not invoke cleanup recursively');
+        self::assertNull($this->findRegisteredHook('action', 'on_unregister_hook'));
+    }
+
+    public function testCleanupRunsAfterWordPressCallbackHasBeenRemoved(): void
+    {
+        $callbackWasStillRegistered = null;
+        $self = $this;
+        $registry = $this->createRegistry([
+            $this->registration([
+                'onUnregisterDo' => static function () use (&$callbackWasStillRegistered, $self): void {
+                    $callbackWasStillRegistered = $self->findRegisteredHook('action', 'on_unregister_hook');
+                },
+            ]),
+        ]);
+        $registry->initialize();
+
+        $registry->unregisterByHook('on_unregister_hook');
+
+        self::assertNull(
+            $callbackWasStillRegistered,
+            'cleanup should observe that the WordPress callback has already been removed'
+        );
+    }
+
+    public function testReentrantCleanupCanActivateDeferredRegistrationForSameHook(): void
+    {
+        $activated = 0;
+        $registry = $this->createRegistry([
+            $this->registration([
+                'onUnregisterDo' => static function () use (&$registry, &$activated): void {
+                    $activated = $registry?->activateDeferredByHook('on_unregister_hook') ?? 0;
+                },
+                'attributeIndex' => 1,
+            ]),
+            $this->registration([
+                'priority' => 20,
+                'attributeIndex' => 2,
+                'deferRegister' => true,
+                'onUnregisterDo' => null,
+            ]),
+        ]);
+        $registry->initialize();
+
+        self::assertSame(10, $this->findRegisteredHook('action', 'on_unregister_hook')['priority'] ?? null, 'only the eager registration should initially be active');
+
+        $unregisteredCount = $registry->unregisterByHook('on_unregister_hook');
+        self::assertSame(1, $unregisteredCount, 'should only unregister the eager registration');
+        self::assertSame(1, $activated, 'cleanup should activate the deferred registration');
+        self::assertNotNull(
+            $this->findRegisteredHook('action', 'on_unregister_hook'),
+            'outer removal/reconciliation must not remove the newly activated registration'
+        );
+        self::assertSame(1, count($GLOBALS['wp_filter']['on_unregister_hook']->callbacks[20] ?? []));
+    }
+
     public function testShutdownHookPreventOnUnregisterDoRuns(): void
     {
         $this->flushQueuedRemovalsAfterDispatch = false;

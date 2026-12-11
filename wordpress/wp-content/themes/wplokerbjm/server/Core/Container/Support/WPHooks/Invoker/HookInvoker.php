@@ -122,7 +122,7 @@ final class HookInvoker
                 }
 
                 if (!$gatePassed) {
-                    $this->logger->info(__METHOD__, 'Skipping hook ' . $this->config->label . ' — executeIf gate returned false.');
+                    SharedUtils::isDevelopment() && $this->logger->info(__METHOD__, 'Skipping hook ' . $this->config->label . ' — executeIf gate returned false.');
                     $this->emitLiveOutcome(LiveDebugPhase::Skipped, 'skipped', $startedAt, error: new \RuntimeException('executeIf returned false'), owner: $instance);
                     return $this->filterPassthrough($args);
                 }
@@ -136,7 +136,8 @@ final class HookInvoker
 
             $result = $this->target->invoke($instance, $args);
 
-            SharedUtils::isDevelopment() && $this->logger->debug(
+            // 'all' hook too noisy to log
+            SharedUtils::isDevelopment() && $this->config->hookName !== 'all' && $this->logger->debug(
                 __METHOD__,
                 "Hook invoke {$this->config->label}" . ' executed successfully ' . ++$this->numberExecutions . ' times'
             );
@@ -153,11 +154,8 @@ final class HookInvoker
             $this->emitLiveOutcome(LiveDebugPhase::Failed, 'failed', $startedAt, error: $e);
             return $this->filterPassthrough($args);
         } finally {
-            try {
-                $this->consumeOnceAndClean();
-            } finally {
-                $this->dispatchDepth--;
-            }
+            $this->consumeOnceAndClean();
+            $this->dispatchDepth--;
         }
     }
 

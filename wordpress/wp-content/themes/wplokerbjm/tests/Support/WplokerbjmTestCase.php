@@ -210,10 +210,10 @@ abstract class WplokerbjmTestCase extends TestCase
     private ?\Closure $flushQueuedRemovals = null {
         get {
             return $this->flushQueuedRemovals ??= \Closure::bind(static function (QueuedHooksCleaner $cleaner) {
-                $queued = $cleaner->scheduler::$queuedRemovalEntry ?? [];
-                if ($queued === []) return;
+                $queued = \count($cleaner->scheduler::$queuedRemovalEntry);
+                if ($queued === 0) return;
                 
-                foreach ($queued as $idx => $entry) {
+                foreach ($cleaner->scheduler::$queuedRemovalEntry as $idx => $entry) {
                     $cleaner->scheduleCleanUpCallback($entry);
                 }
             }, null, $this->queuedHooksCleaner);

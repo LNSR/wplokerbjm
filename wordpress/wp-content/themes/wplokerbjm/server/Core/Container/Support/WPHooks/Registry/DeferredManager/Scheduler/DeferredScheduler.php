@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler;
 
+use WPLokerBJM\Core\Container\Support\WPHooks\Debug\RemovalTrace;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
 use WPLokerBJM\Core\Container\Support\WPHooks\Trait\DeferredHooksTrait;
 use WPLokerBJM\Shared\Log\Logger;
@@ -27,12 +28,20 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers\
 final class DeferredScheduler
 {
     /** @var WeakReference<static> */
-    private WeakReference $self;
+    protected WeakReference $self;
     /** @var WeakReference<DeferredHookEntryHandler> */
-    private DeferredSchedulerGuard $guard; // sole owner holder
-    private int $dispatchDepth = 0;
-    public private(set) int $attemptCount = 0;
+    protected DeferredSchedulerGuard $guard; // sole owner holder
+    public protected(set) int $dispatchDepth = 0;
+    public protected(set) int $attemptCount = 0;
     public readonly string $deferredKey;
+    /**
+     * Indirectly trigger our own __destruct when WP_Hook object were GC'ed
+     * Scenario where 3rd party plugin retain our handler's invoker refcount but not the WP_Hook object itself
+     * When the value of this weakmap GC-ed it will trigger reconciliation from __destruct.
+     * Normally 3rd party plugin may just do remove_all_*() instead bother searching our invoker in global.
+     * @var \WeakMap<\WP_Hook, object>
+     */
+    protected \WeakMap $wpHookDestructCommand;
 
     /**
      * @param WeakReference<DeferredHookEntryHandler> $entry
@@ -42,7 +51,7 @@ final class DeferredScheduler
      */
     public function __construct(
         private readonly HookLoggerInterface $logger,
-        private readonly string $triggerHook,
+        public readonly string $triggerHook,
         private readonly WeakReference $entry,
         private readonly \Closure $activationCommand,
         private readonly \Closure $activateEntry,
@@ -50,6 +59,7 @@ final class DeferredScheduler
     ) {
         $this->self = WeakReference::create($this);
         $this->deferredKey = $entry->get()->toUniqueKey();
+        $this->wpHookDestructCommand = new \WeakMap();
         $this->attach();
     }
 
@@ -82,15 +92,16 @@ final class DeferredScheduler
 
     private function attach(): void
     {
+        global $wp_filter;
         $entry = $this->entry->get();
         if (!$entry instanceof DeferredHookEntryHandler) {
             return;
         }
 
-        $weakCallback = $this->self;
+        $self = $this->self;
         $this->schedulerHookActionCommand('add');
         $this->guard = $guard = new DeferredSchedulerGuard(
-            $weakCallback,
+            $self,
             $this->logger,
             $this->entry,
             $this->triggerHook,
@@ -98,11 +109,11 @@ final class DeferredScheduler
         );
 
         $onEntryRemoval = $this->onEntryRemoval;
-        $entry->setOnEntryRemovalCallback(static function (DeferredHookEntryHandler $entry) use ($weakCallback, $onEntryRemoval): void {
-            $callback = $weakCallback->get();
-            $callback?->schedulerHookActionCommand('remove');
+        $entry->setOnEntryRemovalCallback(static function (DeferredHookEntryHandler $entry) use ($self, $onEntryRemoval): void {
+            $self->get()?->schedulerHookActionCommand('remove');
             if ($onEntryRemoval !== null) $onEntryRemoval($entry);
         });
+        $this->wpHookDestructCommand[$wp_filter[$this->triggerHook]] = $this->createWPHookDestructCommand($this->triggerHook);
     }
 
     /** 
@@ -122,5 +133,68 @@ final class DeferredScheduler
             default:
                 throw new \InvalidArgumentException('Argument $command only allow add, remove, has but got: ' . $command);
         }
+    }
+
+    protected function createWPHookDestructCommand(string $hookName, ?\Closure $extraCallback = null): object
+    {
+        return new class($this->self, $hookName, $extraCallback) {
+            public private(set) int $cloneCount = 0;
+            /**
+             * @param \WeakReference<DeferredScheduler> $schedulerWeakRef
+             */
+            public function __construct(
+                private \WeakReference $schedulerWeakRef,
+                public readonly string $hookName,
+                private ?\Closure $extraCallback = null
+            ) {}
+            public function __destruct()
+            {
+                global $wp_filter;
+                $scheduler = $this->schedulerWeakRef->get();
+                if ($scheduler === null || DeferredSchedulerGuard::$shutdownPhase) return;
+                if (($wp_filter[$this->hookName] ?? null) instanceof \WP_Hook) {
+                    /**
+                     * @param self $sentinel `self` in closure refers to bounded class, not this anon class.
+                     * But LSP lexical scope still treat as this anon class though, so full autocomplete still working.
+                     * @return self
+                     */
+                    $cb = $this->closureBindScheduler(static function (DeferredScheduler $scheduler, string $hookName, object $sentinel) {
+                        global $wp_filter;
+                        SharedUtils::isDevelopment() && $scheduler->logger->debug('WP_Hook object GC\'ed: ', "Affected hook name: {$hookName}, but WP_Hook being re-added/replaced. Rehooking DeferredScheduler its sentinel. ", [
+                            'backtrace' => RemovalTrace::capture()
+                        ]);
+                        return $scheduler->wpHookDestructCommand[$wp_filter[$hookName]] = clone $sentinel;
+                    });
+                    $cb($scheduler, $this->hookName, $this);
+                    return;
+                }
+
+                $cb = $this->closureBindScheduler(static function (DeferredScheduler $deferredScheduler) {
+                    $deferredScheduler->schedulerHookActionCommand('remove');
+                    $deferredScheduler->guard->warnIfLost();
+                });
+                $cb($scheduler);
+                \is_callable($this->extraCallback) && ($this->extraCallback)();
+                unset($this->extraCallback);
+            }
+
+            public function __clone(): void
+            {
+                ++$this->cloneCount;
+            }
+
+            /**
+             * @template T
+             * @param T $callback 
+             * @return T
+             * @param-closure-this DeferredScheduler $callback 
+             */
+            private function closureBindScheduler(\Closure $callback): ?\Closure
+            {
+                $scheduler = $this->schedulerWeakRef->get();
+                if (!$scheduler) return null;
+                return \Closure::bind($callback, null, $scheduler);
+            }
+        };
     }
 }

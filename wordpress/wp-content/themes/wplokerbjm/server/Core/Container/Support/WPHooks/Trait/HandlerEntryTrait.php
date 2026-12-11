@@ -44,12 +44,14 @@ trait HandlerEntryTrait
     /** @var ?\Closure(static $entry): void */
     public private(set) ?\Closure $onEntryRemoval = null;
     public private(set) bool $releasedFromPool = false;
+    public private(set) bool $isDestroyed = false;
 
     /**
      * Automatically unregister handler when this entry have 0 reference, useful for @see WPHooksInstanceRegistry.
      */
     public function __destruct()
     {
+        $this->isDestroyed = true;
         if (static::$shutdownPhase) return;
         $this->releaseFromPool();
         $cb = $this->handler?->onUnregisterDoCallback ?? null;
@@ -152,10 +154,11 @@ trait HandlerEntryTrait
 
     public function hasCallbackRegisteredOnWordpress(): bool
     {
-        if ($this->handler === null) return false;
-        return match ($this->type) {
-            'action' => \has_action($this->hook, $this->handler, $this->priority),
-            'filter' => \has_filter($this->hook, $this->handler, $this->priority),
+        $handler = $this->handler;
+        if ($handler === null) return $this->registered = false;
+        return $this->registered = match ($this->type) {
+            'action' => \has_action($this->hook, $handler, $this->priority),
+            'filter' => \has_filter($this->hook, $handler, $this->priority),
         };
     }
 

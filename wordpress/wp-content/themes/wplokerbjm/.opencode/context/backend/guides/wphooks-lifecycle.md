@@ -1,7 +1,7 @@
 <!-- Context: backend/guides | Priority: high | Version: 1.1 | Updated: 2026-11-27 -->
 
 # WPHooks Lifecycle Guide
-
+**Required Wordpress** >= 7.0
 **Purpose**: Trace discovery, registration, execution, activation, and teardown for attribute-based WordPress hooks.
 
 ## 1. Discover and cache

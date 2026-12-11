@@ -74,12 +74,15 @@ interface PluginConfigInterface
    ========================================================================== */
 class PluginsManager
 {
+    /**
+     * @var PluginList[]
+     */
     public const array MUST_HAVE_PLUGINS = [
-        PluginList::LiteSpeed->value,
-        PluginList::WpGraphql->value,
-        PluginList::RankMath->value,
-        PluginList::MetaBoxLite->value,
-        PluginList::MetaBox->value,
+        PluginList::LiteSpeed,
+        PluginList::WpGraphql,
+        PluginList::RankMath,
+        PluginList::MetaBoxLite,
+        PluginList::MetaBox,
     ];
 
     /**
@@ -158,9 +161,16 @@ class PluginsManager
             return \is_admin() && ($pagenow === 'plugins.php' ?? false);
         },
         executeIf: static function (string $pluginFile, array $actions, WPHooksContainerRegistry $registry): bool {
-            /** @var array<static::MUST_HAVE_PLUGINS, bool> $plugins */
-            static $plugins = (static fn() => \array_fill_keys(\array_values(static::MUST_HAVE_PLUGINS), false))();
-            $match = \in_array($pluginFile, static::MUST_HAVE_PLUGINS, true);
+            /** @var array<string, bool> $plugins */
+            static $plugins = (static function (): array {
+                $plugins = [];
+                foreach (self::MUST_HAVE_PLUGINS as $plugin) {
+                    $plugins[$plugin->value] = $plugin->isActive();
+                }
+                $plugins = \array_filter($plugins, static fn(bool $activePlugins) => $activePlugins);
+                return \array_fill_keys(array_keys($plugins), false);
+            })();
+            $match = isset($plugins[$pluginFile]);
 
             try {
                 if ($match) $plugins[$pluginFile] = $match;
@@ -271,12 +281,12 @@ class PluginsManager
     private ?ModuleHookMetadata $pluginEnvironmentCheck {
         get {
             return $this->pluginEnvironmentCheck ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
-                /**
-                 * Temporarily disable specific plugins if in development environment.
-                 */
                 #[Filter('option_active_plugins', 0, once: true, registerIf: static function (): bool {
                     return SharedUtils::isDevelopment();
                 })]
+                /**
+                 * Temporarily disable specific plugins if in development environment.
+                 */
                 public function disablePluginsForDevImpl(array $plugins): array
                 {
                     $pluginsToDisable = [
@@ -286,12 +296,12 @@ class PluginsManager
                     return $this->filteredPlugins($plugins, $pluginsToDisable);
                 }
 
-                /**
-                 * Temporarily disable specific plugins if simulating production environment on local machine.
-                 */
                 #[Filter('option_active_plugins', 0, once: true, registerIf: static function (): bool {
                     return !SharedUtils::isDevelopment() && SharedUtils::isLocalhost();
                 })]
+                /**
+                 * Temporarily disable specific plugins if simulating production environment on local machine.
+                 */
                 public function disablePluginsforSimulatedProdImpl(array $plugins): array
                 {
                     $pluginsToDisable = [
@@ -300,9 +310,6 @@ class PluginsManager
                     return $this->filteredPlugins($plugins, $pluginsToDisable);
                 }
 
-                /**
-                 * Force active plugins for production
-                 */
                 #[Filter(
                     'option_active_plugins',
                     1,
@@ -311,11 +318,14 @@ class PluginsManager
                         return !SharedUtils::isDevelopment();
                     }
                 )]
+                /**
+                 * Force active plugins for production
+                 */
                 public function forceActivePlugin(array $plugins): array
                 {
                     foreach (PluginsManager::MUST_HAVE_PLUGINS as $plugin) {
-                        if (!in_array($plugin, $plugins)) {
-                            array_push($plugins, $plugin);
+                        if (!in_array($plugin->value, $plugins)) {
+                            array_push($plugins, $plugin->value);
                         }
                     }
                     return $plugins;

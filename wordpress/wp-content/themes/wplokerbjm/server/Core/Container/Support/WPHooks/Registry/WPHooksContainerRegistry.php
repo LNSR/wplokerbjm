@@ -114,12 +114,25 @@ class WPHooksContainerRegistry
      */
     protected \WeakMap $entriesByInvokers;
 
-    public private(set) bool $initialized = false;
-    private bool $bridgeInitialized = false;
+    public protected(set) bool $initialized = false;
+    public protected(set) bool $bridgeInitialized = false;
     /** @var WeakReference<static> */
-    protected WeakReference $self;
+    private WeakReference $self;
     public protected(set) bool $clearingAllBookkeeping = false;
-
+    // prevent re-entrancy possibly triggered from side-effect like OnUnregisterDo or other event like __destruct from re-entering and scanning full-pool again
+    public protected(set) int $removingEntryInProgress = 0;
+    public protected(set) int $registeringRegistrationsInProgress = 0;
+    public protected(set) int $snapshotNamedHookCount = 0;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
+    /**
+     * Indirectly trigger our own __destruct when WP_Hook object were GC'ed
+     * Scenario where 3rd party retain our handler's invoker refcount but not the WP_Hook object itself
+     * When the value of this weakmap GC'ed it will trigger registry cleanup from __destruct.
+     * Normally plugin may just do remove_all_*() instead bother searching our invoker in global.
+     * @var \WeakMap<\WP_Hook, object>
+     */
+    protected \WeakMap $wpHookDestructCommand;
 
     /**
      * @param ContainerInterface $container
@@ -141,7 +154,11 @@ class WPHooksContainerRegistry
     ) {
         $this->entriesByInvokers = new \WeakMap();
         $this->queuedHooksCleaner ??= new QueuedHooksCleaner($logger);
+        $this->wpHookDestructCommand = new \WeakMap();
         $this->self = WeakReference::create($this);
+        if (self::$shutdownFunctionRegistered) return;
+        \register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
     }
 
     /**
@@ -164,6 +181,100 @@ class WPHooksContainerRegistry
         $this->handlers = [];
         $this->clearingAllBookkeeping = false;
         $this->initialized = false;
+        $this->updateSnapshotGlobalHookCount();
+    }
+
+    /**
+     * - Reconcile bookkeeping by removing entries whose callback are no longer registered with WordPress.
+     * - Check deferred registration its scheduler, deferred entry that still parked after its scheduler removed unexpectedly will be logged
+     * * __destruct mechanism is deterministic for reactive registry reconciliation, but it failed if 3rd party still hold the invoker strongly(rare cases)
+     * @template TReturn of object{liveRegistration:int, deferredRegistrationScheduler:int}
+     * @param bool $fullPoolCheck Whether to perform a full pool check
+     * @api
+     * @return TReturn numbers of entry released from pool and deferred registration that removed unexpectedly
+     */
+    public function reconcileBookkeeping(bool $fullPoolCheck = false): object
+    {
+        global $wp_filter;
+        $liveRegistration = 0;
+        $deferredRegistrationScheduler = 0;
+        /** @var TReturn $count */
+        $count = new class($liveRegistration, $deferredRegistrationScheduler, $this->self) {
+            /**
+             * @param \WeakReference<WPHooksContainerRegistry> $registryRef
+             */
+            public function __construct(
+                public private(set) int &$liveRegistration,
+                public private(set) int &$deferredRegistrationScheduler,
+                private \WeakReference $registryRef
+            ) {}
+
+            public function __destruct()
+            {
+                $this->registryRef->get()?->updateSnapshotGlobalHookCount();
+            }
+        };
+
+        /**
+         * Reduce overhead by checking only when new named hook/new WP_HOOK object element added/removed
+         * Heuristic but scale well when request have heavy hooks traffic
+         */
+        if (
+            ($this->clearingAllBookkeeping || $this->removingEntryInProgress > 0) ||
+            (!$fullPoolCheck && $this->snapshotNamedHookCount === \count($wp_filter))
+        ) {
+            SharedUtils::isDevelopment() && $this->logger->debug(__METHOD__, "Reconciliation skipped", [
+                'clearingAllBookkeeping' => $this->clearingAllBookkeeping,
+                'removingEntryInProgress' => $this->removingEntryInProgress,
+                'fullPoolCheck' => $fullPoolCheck,
+                'snapshotNamedHookCount' => $this->snapshotNamedHookCount,
+                'wp_filter_count' => \count($wp_filter),
+                'registryHandlerCount' => \count($this->entriesByInvokers),
+                'current_hook_timeline' => \current_filter(),
+            ]);
+
+            return $count;
+        }
+
+        SharedUtils::isDevelopment() && $this->logger->debug(__METHOD__, "Reconciliation started", [
+            'clearingAllBookkeeping' => $this->clearingAllBookkeeping,
+            'removingEntryInProgress' => $this->removingEntryInProgress,
+            'fullPoolCheck' => $fullPoolCheck,
+            'snapshotNamedHookCount' => $this->snapshotNamedHookCount,
+            'wp_filter_count' => \count($wp_filter),
+            'registryHandlerCount' => \count($this->entriesByInvokers),
+            'current_hook_timeline' => \current_filter(),
+        ]);
+
+        try {
+            $this->removingEntryInProgress++;
+            foreach ($this->handlers as $entry) {
+                if ($entry->hasCallbackRegisteredOnWordpress()) continue;
+                if (
+                    $entry->handler !== null &&
+                    ($entry->handler->isDestructed || $entry->releasedFromPool)
+                ) {
+                    continue;
+                }
+
+                $this->logger->warning(__METHOD__, "Registration was removed unexpectedly without triggering invoker destruction(3rd party may still hold invoker strongly)", [
+                    'invokerLabel' => $entry->invokerLabel,
+                    'fullPoolCheck' => $fullPoolCheck,
+                    'snapshotNamedHookCount' => $this->snapshotNamedHookCount,
+                    'globalWpFilterCount' => \count($wp_filter),
+                    'registryHandlerCount' => \count($this->entriesByInvokers),
+                    'current_hook_timeline' => \current_filter(),
+                ]);
+
+                $liveRegistration++;
+                $entry->releaseFromPool();
+            }
+            $deferredRegistrationScheduler = $this->containerRegistryDeferredHookManager->checkSchedulers();
+            return $count;
+        } finally {
+            $this->removingEntryInProgress--;
+            $this->updateSnapshotGlobalHookCount();
+        }
     }
 
     /**
@@ -186,6 +297,7 @@ class WPHooksContainerRegistry
         foreach (self::EVENT_BRIDGE_HOOKS as $hook => $method) {
             (void) \add_action($hook, [$this, $method], 10, 1);
         }
+        $this->updateSnapshotGlobalHookCount();
     }
 
     /**
@@ -208,6 +320,7 @@ class WPHooksContainerRegistry
         foreach (self::EVENT_BRIDGE_HOOKS as $hook => $method) {
             (void) \remove_action($hook, [$this, $method], 10);
         }
+        $this->updateSnapshotGlobalHookCount();
     }
 
     /**
@@ -216,9 +329,15 @@ class WPHooksContainerRegistry
      */
     public function initialize(): void
     {
-        if ($this->initialized) return;
-        $this->registerAll($this->scanner->getHookRegistrations());
-        $this->initialized = true;
+        if ($this->initialized || $this->registeringRegistrationsInProgress > 0) return;
+        try {
+            $this->registeringRegistrationsInProgress++;
+            $this->registerAll($this->scanner->getHookRegistrations());
+        } finally {
+            $this->registeringRegistrationsInProgress--;
+            $this->initialized = true;
+            $this->updateSnapshotGlobalHookCount();
+        }
     }
 
     #region deferred handlers activation methods
@@ -538,8 +657,9 @@ class WPHooksContainerRegistry
         $keyCallable = $this->entriesIndexer->getCallable($this->resolverTarget->resolve($target));
         $entries = $this->entriesIndexer->byCallable[$keyCallable] ?? [];
         $count = 0;
+        $snapshot = $this->handlers;
         foreach ($entries as $uniqueKey) {
-            $entry = $this->handlers[$uniqueKey] ?? null;
+            $entry = $snapshot[$uniqueKey] ?? null;
             if ($entry === null) {
                 continue;
             }
@@ -559,8 +679,9 @@ class WPHooksContainerRegistry
     {
         $entries = $this->entriesIndexer->byHook[$hook] ?? [];
         $count = 0;
+        $snapshot = $this->handlers;
         foreach ($entries as $uniqueKey) {
-            $entry = $this->handlers[$uniqueKey] ?? null;
+            $entry = $snapshot[$uniqueKey] ?? null;
             if ($entry === null) {
                 continue;
             }
@@ -581,8 +702,9 @@ class WPHooksContainerRegistry
         $className = \is_object($class) ? get_class($class) : $class;
         $entries = $this->entriesIndexer->byClass[$className] ?? [];
         $count = 0;
+        $snapshot = $this->handlers;
         foreach ($entries as $uniqueKey) {
-            $entry = $this->handlers[$uniqueKey] ?? null;
+            $entry = $snapshot[$uniqueKey] ?? null;
             if ($entry === null) {
                 continue;
             }
@@ -606,8 +728,9 @@ class WPHooksContainerRegistry
     {
         $entries = $this->entriesIndexer->byNamespace[$namespace] ?? [];
         $count = 0;
+        $snapshot = $this->handlers;
         foreach ($entries as $uniqueKey) {
-            $entry = $this->handlers[$uniqueKey] ?? null;
+            $entry = $snapshot[$uniqueKey] ?? null;
             if ($entry === null) {
                 continue;
             }
@@ -633,18 +756,18 @@ class WPHooksContainerRegistry
         if ($tags === []) {
             return $count;
         }
-
+        $entries = $this->entriesIndexer->byTag ?? [];
+        $snapshot = $this->handlers;
         foreach ($tags as $tag) {
-            $entries = $this->entriesIndexer->byTag[$tag] ?? [];
-            if (empty($entries)) {
+            if (empty($entries[$tag])) {
                 continue;
             }
 
-            foreach ($entries as $key) {
-                if (!isset($this->handlers[$key])) {
+            foreach ($entries[$tag] as $uniqueKey) {
+                if (!isset($snapshot[$uniqueKey])) {
                     continue;
                 }
-                $entry = $this->handlers[$key];
+                $entry = $snapshot[$uniqueKey];
                 $entry->releaseFromPool();
                 $count++;
             }
@@ -668,12 +791,13 @@ class WPHooksContainerRegistry
         HookPattern::assertValid($pattern);
         $hooks = $this->entriesIndexer->byHook;
         $count = 0;
+        $snapshot = $this->handlers;
         foreach ($hooks as $hook => $uniqueKeys) {
             foreach ($uniqueKeys as $uniqueKey) {
                 if (!HookPattern::matches($hook, $pattern)) {
                     continue;
                 }
-                $entry = $this->handlers[$uniqueKey] ?? null;
+                $entry = $snapshot[$uniqueKey] ?? null;
                 if ($entry === null) {
                     continue;
                 }
@@ -705,9 +829,10 @@ class WPHooksContainerRegistry
         }
         HookPattern::assertValidAll($patterns);
         $entries = $this->entriesIndexer->byTag;
+        $snapshot = $this->handlers;
         foreach ($entries as $tag => $uniqueKeys) {
             foreach ($uniqueKeys as $uniqueKey) {
-                $entry = $this->handlers[$uniqueKey] ?? null;
+                $entry = $snapshot[$uniqueKey] ?? null;
                 if ($entry === null) {
                     continue;
                 }
@@ -732,18 +857,24 @@ class WPHooksContainerRegistry
             if ($this->activateEntry !== null) return $this->activateEntry;
             $self = $this->self;
             return $this->activateEntry = static function (DeferredHookEntryHandler $data) use ($self): bool {
-                $self = $self->get() ?? null;
-                if ($self === null) return false;
+                global $wp_filter;
+                $registry = $self->get() ?? null;
+                if ($registry === null) return false;
                 // Guard: skip if already activated
                 $uniqueKey = $data->toUniqueKey();
-                if (isset($self->handlers[$uniqueKey])) return false;
-                $entry = $self->handlers[$uniqueKey] = ContainerRegistryHandlerEntry::fromDeferredEntry($data);
+                if (isset($registry->handlers[$uniqueKey])) return false;
+                $registry->reconcileBookkeeping(false);
+
+                $entry = $registry->handlers[$uniqueKey] = ContainerRegistryHandlerEntry::fromDeferredEntry($data);
                 $weakRef = WeakReference::create($entry);
-                $self->entriesByInvokers[$data->handler] = $weakRef;
-                $self->entriesIndexer->setIndexes($entry);
-                $entry->setOnEntryRemovalCallback($self->entryRemovalCommand);
+                $registry->entriesByInvokers[$data->handler] = $weakRef;
+                unset($data);
+                $registry->entriesIndexer->setIndexes($entry);
+                $entry->setOnEntryRemovalCallback($registry->entryRemovalCommand);
                 $entry->register();
-                SharedUtils::isDevelopment() && $self->logger->debug(__METHOD__, 'Activated deferred hook ' . $data->handler->label);
+                $registry->wpHookDestructCommand[$wp_filter[$entry->hook]] ??= $registry->createWPHookDestructCommand($entry->hook);
+                SharedUtils::isDevelopment() && $registry->logger->debug(__METHOD__, 'Activated deferred hook ' . $entry->handler->label);
+                $registry->updateSnapshotGlobalHookCount();
                 return true;
             };
         }
@@ -783,6 +914,7 @@ class WPHooksContainerRegistry
                         ]);
                     }
                 } finally {
+                    $self->updateSnapshotGlobalHookCount();
                     if (isset($dispatchDepth[$invoker])) $dispatchDepth[$invoker]--;
                 }
             };
@@ -801,10 +933,13 @@ class WPHooksContainerRegistry
                 SharedUtils::isDevelopment() && $logger->debug(__METHOD__, "Removing entry and its indexes: " . $entry->invokerLabel);
                 $self?->entriesIndexer->removeIndexes($entry); // ignore indexes removal during shutdown teardown
                 $handler = $entry->handler;
-                if ($entry->registered) $cleaner->scheduleCleanUpCallback($entry);
+                $cleaner->scheduleCleanUpCallback($entry);
                 if ($self === null) return;
                 unset($self->handlers[$entry->toUniqueKey()]);
                 if ($handler !== null) unset($self->entriesByInvokers[$handler]);
+                unset($entry);
+                $self->reconcileBookkeeping(false);
+                $self->updateSnapshotGlobalHookCount();
             };
         }
     }
@@ -817,6 +952,7 @@ class WPHooksContainerRegistry
      */
     private function registerAll(array $registrations): void
     {
+        global $wp_filter;
         $normalizeTagValue = HookTagUtilities::normalizeTagValue(...);
         /**
          * Attribute closures are templates shared by cached metadata. Fork them
@@ -871,7 +1007,7 @@ class WPHooksContainerRegistry
                     continue;
                 }
                 if (!$allowed) {
-                    $this->logger->info(
+                    SharedUtils::isDevelopment() && $this->logger->info(
                         __METHOD__,
                         'Skipping hook ' . $registration->class . '->' . $registration->method . ' on ' . $hookName . '::' . (string) $registration->priority . ' — registerIf gate returned false.'
                     );
@@ -919,6 +1055,7 @@ class WPHooksContainerRegistry
                     $entry->setOnEntryRemovalCallback($this->entryRemovalCommand);
                     $this->entriesByInvokers[$entry->handler] = $weakRef;
                     $this->handlers[$entry->toUniqueKey()] = $entry->register();
+                    $this->wpHookDestructCommand[$wp_filter[$entry->hook]] ??= $this->createWPHookDestructCommand($entry->hook);
                 } catch (\Throwable $e) {
                     $this->logger->error(
                         __METHOD__,
@@ -1068,5 +1205,84 @@ class WPHooksContainerRegistry
         $handler->setCleanupCallback($this->removeEntry);
 
         return [$handler, $entry];
+    }
+
+    public function updateSnapshotGlobalHookCount(): void
+    {
+        global $wp_filter;
+        $this->snapshotNamedHookCount = \count($wp_filter);
+    }
+
+    /**
+     * @param non-empty-string $hookName WP_Hook hook name
+     * @param \Closure(): void $extraCallback optional callback to be executed when the WP_Hook is GC-ed.
+     */
+    protected function createWPHookDestructCommand(string $hookName, ?\Closure $extraCallback = null): object
+    {
+        return new class($this->self, $hookName, $extraCallback) {
+            /** @var int how many times it was cloned */
+            public private(set) int $cloneCount = 0;
+
+            /**
+             * @param \WeakReference<WPHooksContainerRegistry> $registryWeakRef
+             */
+            public function __construct(
+                public private(set) \WeakReference $registryWeakRef,
+                public readonly string $hookName,
+                public private(set) ?\Closure $extraCallback = null
+            ) {}
+            public function __destruct()
+            {
+                global $wp_filter;
+                $registry = $this->registryWeakRef->get();
+                if ($registry === null || WPHooksContainerRegistry::$shutdownPhase) return;
+
+                // replaced?
+                if (($wp_filter[$this->hookName] ?? null) instanceof \WP_Hook) {
+                    /**
+                     * @param self $sentinel `self` in closure refers to bounded class, not this anon class.
+                     * But LSP lexical scope still treat as this anon class though, so full autocomplete still working.
+                     * @return self
+                     */
+                    $cb = $this->closureBindRegistry(static function (WPHooksContainerRegistry $registry, string $hookName, object $sentinel) {
+                        global $wp_filter;
+                        SharedUtils::isDevelopment() && $registry->logger->debug('WP_Hook object GC\'ed: ', "Affected hook name: {$hookName}, but WP_Hook being re-added/replaced. Rehooking sentinel. ");
+                        $registry->reconcileBookkeeping(false);
+                        return $registry->wpHookDestructCommand[$wp_filter[$hookName]] = clone $sentinel;
+                    });
+                    $selfClone = $cb($registry, $this->hookName, $this);
+                    return;
+                }
+
+                $cb = $this->closureBindRegistry(static function (WPHooksContainerRegistry $registry, string $hookName) {
+                    $registry->unregisterByHook($hookName);
+                    SharedUtils::isDevelopment() && $registry->logger->debug('WP_Hook object GC\'ed: ', "Affected hook name: {$hookName}", [
+                        'backtrace' => RemovalTrace::capture()
+                    ]);
+                });
+                $cb($registry, $this->hookName);
+                \is_callable($this->extraCallback) && ($this->extraCallback)();
+                unset($this->extraCallback);
+                $registry->updateSnapshotGlobalHookCount();
+            }
+
+            public function __clone(): void
+            {
+                ++$this->cloneCount;
+            }
+
+            /**
+             * @template T
+             * @param T $callback
+             * @param-closure-this WPHooksContainerRegistry $callback 
+             * @return T
+             */
+            private function closureBindRegistry(\Closure $callback): ?\Closure
+            {
+                $registry = $this->registryWeakRef->get();
+                if (!$registry) return null;
+                return \Closure::bind($callback, null, $registry);
+            }
+        };
     }
 }

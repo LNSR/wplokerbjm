@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Trait;
 
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{
     DeferredActivationResultDTO,
     DeferredActivationSource,
@@ -11,7 +12,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{
     DeferredRegistrationSnapshotDTO,
 };
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{DeferredManager\Scheduler\DeferredScheduler, WPHooksContainerRegistry, WPHooksInstanceRegistry};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers\DeferredHookEntryHandler;
 
 
@@ -43,6 +44,10 @@ trait DeferredHooksTrait
 {
     /** @var \WeakReference<static> */
     private \WeakReference $self;
+    /** @var \WeakMap<DeferredScheduler, \WeakReference<DeferredHookEntryHandler>> */
+    protected \WeakMap $schedulerEntries;
+    public private(set) int $activationInProgress = 0;
+    public private(set) int $unregistrationInProgress = 0;
 
     /**
      * Get one deferred entry. Instance managers pass their owner; container
@@ -151,49 +156,53 @@ trait DeferredHooksTrait
     ): int {
         $activated = 0;
         if ($keys === []) return $activated;
+        try {
+            $this->activationInProgress++;
+            foreach ($keys as $key) {
+                $entry = $this->deferredGet($key, $owner);
+                if ($entry === null) continue;
 
-        foreach ($keys as $key) {
-            $entry = $this->deferredGet($key, $owner);
-            if ($entry === null) continue;
+                $startedAt = \hrtime(true);
+                $poolBefore = $this->deferredCount($owner);
+                $this->emitDeferredSnapshot($entry, DeferredDebugPhase::ActivationAttempt, source: $source);
 
-            $startedAt = \hrtime(true);
-            $poolBefore = $this->deferredCount($owner);
-            $this->emitDeferredSnapshot($entry, DeferredDebugPhase::ActivationAttempt, source: $source);
-
-            if (!$this->gateDeferredActivation($entry)) {
-                $this->emitDeferredSnapshot($entry, DeferredDebugPhase::ActivationRejected, new DeferredActivationResultDTO(
-                    gatePassed: false,
-                    activated: false,
-                    reason: 'register_if_false',
-                    elapsedUs: (int) ((\hrtime(true) - $startedAt) / 1000),
-                    poolSizeBefore: $poolBefore,
-                    poolSizeAfter: $this->deferredCount($owner),
-                ), $source);
-                continue;
-            }
-            if (!$activateEntry($entry)) {
-                $this->emitDeferredSnapshot($entry, DeferredDebugPhase::ActivationFailed, new DeferredActivationResultDTO(
+                if (!$this->gateDeferredActivation($entry)) {
+                    $this->emitDeferredSnapshot($entry, DeferredDebugPhase::ActivationRejected, new DeferredActivationResultDTO(
+                        gatePassed: false,
+                        activated: false,
+                        reason: 'register_if_false',
+                        elapsedUs: (int) ((\hrtime(true) - $startedAt) / 1000),
+                        poolSizeBefore: $poolBefore,
+                        poolSizeAfter: $this->deferredCount($owner),
+                    ), $source);
+                    continue;
+                }
+                if (!$activateEntry($entry)) {
+                    $this->emitDeferredSnapshot($entry, DeferredDebugPhase::ActivationFailed, new DeferredActivationResultDTO(
+                        gatePassed: true,
+                        activated: false,
+                        reason: 'activate_entry_returned_false',
+                        elapsedUs: (int) ((\hrtime(true) - $startedAt) / 1000),
+                        poolSizeBefore: $poolBefore,
+                        poolSizeAfter: $this->deferredCount($owner),
+                    ), $source);
+                    continue;
+                }
+                $activated++;
+                $this->deferredRemove($key, $owner);
+                $this->emitDeferredSnapshot($entry, DeferredDebugPhase::Activated, new DeferredActivationResultDTO(
                     gatePassed: true,
-                    activated: false,
-                    reason: 'activate_entry_returned_false',
+                    activated: true,
+                    reason: 'activated',
                     elapsedUs: (int) ((\hrtime(true) - $startedAt) / 1000),
                     poolSizeBefore: $poolBefore,
                     poolSizeAfter: $this->deferredCount($owner),
                 ), $source);
-                continue;
             }
-            $activated++;
-            $this->deferredRemove($key, $owner);
-            $this->emitDeferredSnapshot($entry, DeferredDebugPhase::Activated, new DeferredActivationResultDTO(
-                gatePassed: true,
-                activated: true,
-                reason: 'activated',
-                elapsedUs: (int) ((\hrtime(true) - $startedAt) / 1000),
-                poolSizeBefore: $poolBefore,
-                poolSizeAfter: $this->deferredCount($owner),
-            ), $source);
+            return $activated;
+        } finally {
+            $this->activationInProgress--;
         }
-        return $activated;
     }
 
     /**
@@ -206,20 +215,24 @@ trait DeferredHooksTrait
     private function unregisterMatchingDeferredEntries(array $keys, callable $matches, ?object $owner = null): void
     {
         if ($keys === []) return;
-
-        foreach ($keys as $key) {
-            $entry = $this->deferredGet($key, $owner);
-            if ($entry === null) continue;
-            if (!$matches($entry)) {
-                continue;
+        try {
+            $this->unregistrationInProgress++;
+            foreach ($keys as $key) {
+                $entry = $this->deferredGet($key, $owner);
+                if ($entry === null) continue;
+                if (!$matches($entry)) {
+                    continue;
+                }
+                $this->deferredRemove($key, $owner);
+                $this->emitDeferredSnapshot($entry, DeferredDebugPhase::Released);
             }
-            $this->deferredRemove($key, $owner);
-            $this->emitDeferredSnapshot($entry, DeferredDebugPhase::Released);
+        } finally {
+            $this->unregistrationInProgress--;
         }
     }
 
     /** @var ?ActivationCommand */
-    private ?\Closure $activationCommand = null {
+    protected ?\Closure $activationCommand = null {
         get {
             if ($this->activationCommand !== null) return $this->activationCommand;
             $self = $this->self;
@@ -233,6 +246,36 @@ trait DeferredHooksTrait
                 ) ?? null;
             };
         }
+    }
+
+    public function checkSchedulers(): int
+    {
+        $count = 0;
+        if ($this->activationInProgress > 0) return $count;
+        foreach ($this->schedulerEntries as $scheduler => $storedEntry) {
+            $entry = $storedEntry->get();
+            if ($entry === null) {
+                $scheduler->schedulerHookActionCommand('remove');
+                unset($this->schedulerEntries[$scheduler]);
+                continue;
+            };
+
+            if ($entry->releasedFromPool || $scheduler->schedulerHookActionCommand('has')) continue;
+            $owner = $entry->instance?->get() ?? null;
+            $context = [
+                'invokerLabel' => $entry->handler->label,
+                'deferredKey' => $entry->toUniqueKey(),
+                'deferredHook' => $entry->hook,
+                'priority' => $entry->priority,
+                'triggerHook' => $scheduler->triggerHook,
+                'ownerClass' => $owner !== null ? ($owner instanceof ModuleHookMetadata ? $owner->ownershipPath : $owner::class) : null,
+                'entryStillPooled' => true,
+                'schedulerPresent' => false,
+            ];
+            $count++;
+            $this->logger->warning(__METHOD__, 'Deferred hook scheduler was removed unexpectedly by a third party without triggering DeferredSchedulerGuard::__destruct, deferred entry left dormant for manual activation.', $context);
+        }
+        return $count;
     }
 
     /**

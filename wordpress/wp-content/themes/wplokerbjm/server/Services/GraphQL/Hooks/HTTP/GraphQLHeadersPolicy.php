@@ -90,22 +90,7 @@ final class GraphQLHeadersPolicy
         return $headers;
     }
 
-    #[Filter(
-        'graphql_send_nocache_headers',
-        11,
-        deferRegister: true,
-        once: true,
-        tag: ['graphql'],
-        registerIf: static function (): bool {
-            return !\is_admin() && \is_user_logged_in();
-        }
-    )]
-    public function disableGraphQLNocacheHeader(): bool
-    {
-        return false;
-    }
-
-    public function applyCachePolicy(array $headers): array
+    private function applyCachePolicy(array $headers): array
     {
         $loggedIn = is_user_logged_in();
         $isDev = SharedUtils::isDevelopment();

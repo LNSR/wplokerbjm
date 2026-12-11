@@ -27,9 +27,16 @@ class LanguageHooks
 {
     #[Filter(
         'locale',
-        11,
+        30,
+        once: true,
         registerIf: static function (): bool {
-            return !is_admin();
+            return !is_admin() && !SharedUtils::isWPCLI();
+        },
+        executeIf: static function (string $locale): bool {
+            return $locale !== 'id_ID';
+        },
+        onUnregisterDo: static function (): void {
+            \remove_all_filters('locale');
         },
     )]
     public function frontendLocalHTMLl10n(string $locale): string
@@ -43,7 +50,6 @@ class LanguageHooks
  ======================================================================*/
 class HTTPHooks
 {
-    //** forwarded IP from the SvelteKit frontend
     #[Action(
         'mu_plugin_loaded',
         PHP_INT_MIN,
@@ -59,6 +65,7 @@ class HTTPHooks
             }
         }
     )]
+    //** forwarded IP from the SvelteKit frontend
     public function setRemoteAddr(string $pluginPath): void
     {
         if (isset($_SERVER['HTTP_CF_CONNECTING_IP'])) {
