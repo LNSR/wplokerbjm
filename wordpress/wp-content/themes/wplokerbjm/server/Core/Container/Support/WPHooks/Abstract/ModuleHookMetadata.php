@@ -7,7 +7,7 @@ namespace WPLokerBJM\Core\Container\Support\WPHooks\Abstract;
 use Override;
 use WPLokerBJM\Core\Container\Support\InstanceDiscovery\Abstract\AsInnerClass;
 use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{DeferredManager\Handlers\DeferredHookEntryHandler, WPHooksContainerRegistry, WPHooksInstanceRegistry};
 
 use WPLokerBJM\Core\Container\Support\WPHooks\Trait\HandlerEntryTrait;
 use WPLokerBJM\Shared\Log\Logger;
@@ -101,13 +101,13 @@ abstract class ModuleHookMetadata
      * }
      * ```
      * this instance closure has `$this` reference from its own class
-     * it will take ZEND Engine for a while to collect cycle or you can just explicitly flush via `\gc_collect_cycles()` fn.
-     * **Treat this as fallback**, prefer explicit @see WPHooksInstanceRegistry::unregisterHooksOn()
+     * it will take ZEND Engine for a while to collect cycle or you can just explicitly `null` the `Closure|null` property so it breaks circular ref.
+     * **Treat this as fallback** unless you confident enough/know what you are doing. Prefer calling @see WPHooksInstanceRegistry::unregisterHooksOn() explicitly instead
      */
     public function __destruct()
     {
         /**
-         * formality, internal code WeakMap drop entries that automatically trigger unregistration via @see HandlerEntryTrait::__destruct.
+         * formality, internal code WeakMap drop entries that automatically trigger unregistration via @see HandlerEntryTrait::__destruct and @see DeferredHookEntryHandler::__destruct.
          */
         \do_action(WPHooksInstanceRegistry::UNREGISTER_HOOKS, $this);
 
@@ -135,24 +135,5 @@ abstract class ModuleHookMetadata
          * ! Respect outer chain of self for recursive anon classes
          */
         return [$this->outerClass instanceof static ? $this : $this->ownershipPath, $currentClassPropertyIdentifier];
-    }
-
-    /**
-     * ! Must be an instance Closure
-     * Binds an initialization closure directly into current context anon class and configures it.
-     * @param \Closure(): void $configuration
-     * @param-closure-this static $configuration
-     * @return static
-     */
-    public function configure(\Closure $configuration): static
-    {
-        try {
-            $configuration = $configuration->bindTo($this, static::class);
-            $configuration();
-            return $this;
-        } catch (\Throwable $th) {
-            error_log(static::class . $this->identifier . ': Failed to configure ' . $th->getMessage());
-            throw $th;
-        }
     }
 }

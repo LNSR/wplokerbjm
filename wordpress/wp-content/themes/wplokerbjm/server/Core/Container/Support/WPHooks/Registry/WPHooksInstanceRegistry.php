@@ -8,7 +8,8 @@ use ReflectionClass;
 use ReflectionFunction;
 use ReflectionProperty;
 use Brick\VarExporter\VarExporter;
-use WPLokerBJM\Core\Container\Support\WPHooks\Debug\RemovalTrace;
+use WPLokerBJM\Core\Container\Support\WPHooks\Attributes\WPHooksScannerPolicy;
+use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{RemovalTrace, WPHooksBacktrace};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registrations\HookKey;
 use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
 use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
@@ -26,44 +27,46 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Exceptions\NonNullableSelfParamete
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Handlers\RuntimeRegistryHandlerEntry;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\{InstanceRegistryDeferredHookManager};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers\DeferredHookEntryHandler;
+use WeakReference;
 
 /**
  *  @example on Property Hook:
  * ```php
  *  class Service {
- *   public $service { get =>$this->service ??= new class(self::class, __PROPERTY__, $this->registry) extends ModuleHookMetadata {
+ *   private ?ModuleHookMetadata $service { get =>$this->service ??= new class(__CLASS__, __PROPERTY__, $this->registry, $this->service) extends ModuleHookMetadata {
  *       public function __construct(
- *           string $parentClass,
- *           string $propertyName,
- *           private WPHooksInstanceRegistry $registry
+ *           string $outerClass,
+ *           string $identifier,
+ *           private WPHooksInstanceRegistry $registry,
+ *           private ?self &$outerSelfRef
  *       ) {
- *           parent::__construct($parentClass,$propertyName); 
+ *           parent::__construct($outerClass,$identifier); 
  *           $registry->registerHooksOn($this); // register
- *           $registry->unregisterHooksOn($this); // unregister (optional)
+ *           \do_action(WPHooksInstanceRegistry::REGISTER_HOOKS, $this); // via event bridge
+ *           $registry->unregisterHooksOn($this); // unregister
+ *           \do_action(WPHooksInstanceRegistry::UNREGISTER_HOOKS, $this); // via event bridge
  *       }
  *       #[Filter(hook: 'init')]
  *       public function onInit(): void { ... }
  *      }
+ *     
+ *      public function releaseModule(): void {
+ *          $this->outerSelfRef = null; // invalidate its own origin reference, make sure no **circular reference** so the instance can be GC-ed immediately.
+ *      }
  *  } 
  * ```
- *
- *! `deferRegister` holds the entry in the deferred pool: together with
- *! `deferRegisterUntilHook` it activates automatically when the trigger
- *! fires; on its own it waits for
- *! {@see self::activateDeferredByHookInLiveInstance()} (one hook),
- *! {@see self::activateDeferredByHookPatternInLiveInstance()} (matching hooks),
- *! {@see self::activateDeferredByTagsInLiveInstance()} (matching tags),
- *! {@see self::activateDeferredByCallableInLiveInstance()} (one member), or
- *! {@see self::activateDeferredByClassInLiveInstance()} (every deferred member of
- *! the instance). Static methods are
- *! silently skipped.
+ * 
+ * Registry for runtime registration instance that ContainerRegistry couldn't satisfy;
  *! Hooks are instance-lifetime scoped: the registry keeps only a weak
  *! reference to the owner, so when the instance is garbage-collected the
  *! handler nukes itself from the pool and wp_filter (GC-aware auto-cleanup).
  *! The WPHookPlanProvider resolves closure parameters (hook args by name,
- *! then the container, then defaults) — identical semantics to the container
- *! registry.
+ *! then the container, then defaults) — similar semantics to the container
+ *! registry besides `?self` parameter.
+ *
+ * - Usually for @see ModuleHookMetadata, but service container that want to register via this registry can mark themselves with @see WPHooksScannerPolicy to skip ContainerRegistry
  * @phpstan-type ActivateRuntimeEntry \Closure(DeferredHookEntryHandler): bool
+ * @phpstan-type EntriesByInvoker \WeakMap<HookInvoker, WeakReference<RuntimeRegistryHandlerEntry>>
  */
 class WPHooksInstanceRegistry
 {
@@ -133,9 +136,17 @@ class WPHooksInstanceRegistry
      * @var \WeakMap<object, list<RuntimeRegistryHandlerEntry>>
      */
     protected \WeakMap $weakRegistry;
-    /** @var \WeakMap<HookInvoker, \WeakReference<RuntimeRegistryHandlerEntry>> */
+    /** @var EntriesByInvoker */
     protected \WeakMap $entriesByInvokers;
-    private bool $bridgeInitialized = false;
+    /**
+     * Indirectly trigger our own __destruct when WP_Hook object were GC'ed
+     * Scenario where 3rd party retain our handler's invoker refcount but not the WP_Hook object itself
+     * When the value of this weakmap GC'ed it will trigger registry cleanup from __destruct.
+     * Normally plugin may just do remove_all_*() instead bother searching our invoker in global.
+     * @var \WeakMap<\WP_Hook, object>
+     */
+    protected \WeakMap $wpHookDestructCommand;
+    protected bool $bridgeInitialized = false;
 
     /**
      * Ensures registerHooksOn() runs exactly once per object.
@@ -143,12 +154,19 @@ class WPHooksInstanceRegistry
      * @var \WeakMap<object, bool>
      */
     protected \WeakMap $scanned;
-    /** @var \WeakReference<static> */
-    protected \WeakReference $self;
+    /** @var WeakReference<static> */
+    public protected(set) WeakReference $self { get => $this->self ??= \WeakReference::create($this); }
 
-    /** @var callable(RuntimeRegistryHandlerEntry $entry): void */
-    private ?\Closure $entryRemovalCommand;
     public protected(set) bool $clearingAllBookkeeping = false;
+    // prevent re-entrancy possibly triggered from side-effect like OnUnregisterDo or other event like __destruct from re-entering and scanning full-pool again
+    public protected(set) int $reconciliationInProgress = 0;
+    public protected(set) int $snapshotNamedHookCount = 0;
+    public static bool $shutdownPhase = false;
+    public static bool $shutdownFunctionRegistered = false;
+    /** @var \WeakMap<object, int> */
+    protected \WeakMap $registrationInProgress;
+    /** @var \WeakMap<object, int> */
+    protected \WeakMap $unregistrationInProgress;
 
     /**
      * @param WPHookPlanProvider $provider resolves closure parameters from the container
@@ -164,13 +182,12 @@ class WPHooksInstanceRegistry
         $this->weakRegistry = new \WeakMap();
         $this->scanned = new \WeakMap();
         $this->entriesByInvokers = new \WeakMap();
-        $this->self = $self = \WeakReference::create($this);
-        $this->entryRemovalCommand = static function (RuntimeRegistryHandlerEntry $entry) use ($queuedHooksCleaner, $self): void {
-            $queuedHooksCleaner->scheduleCleanUpCallback($entry);
-            $self = $self->get();
-            if ($self === null) return;
-            $self->cleanUpInstance($entry);
-        };
+        $this->registrationInProgress = new \WeakMap();
+        $this->unregistrationInProgress = new \WeakMap();
+        $this->wpHookDestructCommand = new \WeakMap();
+        if (self::$shutdownFunctionRegistered) return;
+        \register_shutdown_function(static fn() => self::$shutdownPhase = true);
+        self::$shutdownFunctionRegistered = true;
     }
 
     /**
@@ -189,7 +206,83 @@ class WPHooksInstanceRegistry
         $this->removeEventBridge();
         $this->instanceRegistryDeferredHookManager->releaseAllBookkeeping();
         $this->clearingAllBookkeeping = false;
+        $this->updateSnapshotGlobalHookCount();
     }
+
+    /**
+     * - Reconcile bookkeeping by removing entries whose callback are no longer registered with WordPress.
+     * - Check deferred registration its scheduler, deferred entry that still parked after its scheduler removed unexpectedly will be logged
+     * * __destruct mechanism is deterministic for reactive registry reconciliation, but it failed if 3rd party still hold the invoker strongly(rare cases)
+     * @template TReturn of object{liveRegistration:int, deferredRegistrationScheduler:int}
+     * @param bool $fullPoolCheck Whether to perform a full pool check
+     * @api
+     * @return TReturn numbers of entry released from pool and deferred registration that removed unexpectedly
+     */
+    public function reconcileBookkeeping(bool $fullPoolCheck = false): object
+    {
+        global $wp_filter;
+        $liveRegistration = 0;
+        $deferredRegistrationScheduler = 0;
+        /** @var TReturn $count */
+        $count = new class($liveRegistration, $deferredRegistrationScheduler, $this->self) {
+            /**
+             * @param WeakReference<WPHooksInstanceRegistry> $registryRef
+             */
+            public function __construct(
+                public private(set) int &$liveRegistration,
+                public private(set) int &$deferredRegistrationScheduler,
+                private WeakReference $registryRef
+            ) {}
+
+            public function __destruct()
+            {
+                $this->registryRef->get()?->updateSnapshotGlobalHookCount();
+            }
+        };
+
+        /**
+         * Reduce overhead by checking only when new named hook/new WP_HOOK object element added/removed
+         * Heuristic but scale well when request have heavy hooks traffic
+         */
+        if ($this->clearingAllBookkeeping || $this->reconciliationInProgress > 0 || empty($this->weakRegistry)) return $count;
+        if ((!$fullPoolCheck && $this->snapshotNamedHookCount === \count($wp_filter))) {
+            return $count;
+        }
+
+        try {
+            $this->reconciliationInProgress++;
+            foreach ($this->weakRegistry as $entries) {
+                foreach ($entries as $entry) {
+                    if ($entry->hasCallbackRegisteredOnWordpress()) continue;
+                    if (
+                        $entry->handler !== null &&
+                        ($entry->handler->isDestructed || $entry->releasedFromPool)
+                    ) continue;
+                    $this->logger->warning(__METHOD__, "Registration was removed unexpectedly without triggering invoker destruction and sentinels (3rd party may still hold them strongly)", [
+                        'invokerLabel' => $entry->invokerLabel,
+                        'fullPoolCheck' => $fullPoolCheck,
+                        'snapshotNamedHookCount' => $this->snapshotNamedHookCount,
+                        'globalWpFilterCount' => \count($wp_filter),
+                        'registryHandlerCount' => \count($this->entriesByInvokers),
+                        'current_hook_timeline' => \current_filter(),
+                    ]);
+                    $liveRegistration++;
+                    $entry->releaseFromPool();
+                }
+            }
+            $deferredRegistrationScheduler = $this->instanceRegistryDeferredHookManager->checkSchedulers();
+            return $count;
+        } finally {
+            $this->reconciliationInProgress--;
+        }
+    }
+
+    public function updateSnapshotGlobalHookCount(): void
+    {
+        global $wp_filter;
+        $this->snapshotNamedHookCount = \count($wp_filter);
+    }
+
 
     /**
      * Scan and register hooks on the given object instance.
@@ -215,142 +308,161 @@ class WPHooksInstanceRegistry
      * $runtimeRegistry->registerHooksOn($service); // register hooks
      * ```
      * @api
-     * @param object|ModuleHookMetadata $instance An instantiated object with hook-annotated methods/properties.
+     * @template TOwner
+     * @param TOwner $instance An instantiated object with hook-annotated methods/properties.
      * @param bool $forceNoCache dynamic instance shape
      */
     #[Action(self::REGISTER_HOOKS, 10, 2)]
     public function registerHooksOn(object $instance, bool $forceNoCache = false): void
     {
-        if (isset($this->scanned[$instance])) {
+        if (isset($this->scanned[$instance])) return;
+        if (($this->registrationInProgress[$instance] ?? 0) > 0) {
+            SharedUtils::isDevelopment() && $this->logger->warning(
+                __METHOD__,
+                "Re-entrancy detected on already registering instance (calling this method again on same instance), Ignoring extra call",
+                [
+                    'instanceType' => \get_debug_type($instance),
+                    'forceNoCache' => $forceNoCache,
+                    'backtrace' => WPHooksBacktrace::capture(),
+                    'currentHookTimeline' => \current_filter()
+                ]
+            );
             return;
         }
-        /** @var list<InstanceHookMetadata> $metadata */
-        $metadata = [];
-        /** @var RuntimeRegistryHandlerEntry[] $records */
-        $records = [];
-        /** @var array<string, int> $attributeOrdinals */
-        $attributeOrdinals = [];
-        $isModuleSite = $instance instanceof ModuleHookMetadata;
-        $namedClass = !$isModuleSite && !\str_contains($instance::class, '@anonymous')
-            ? $instance::class
-            : null;
-        $canCache = !$forceNoCache && ($isModuleSite || $namedClass !== null);
+        try {
+            $this->registrationInProgress[$instance] = ($this->registrationInProgress[$instance] ?? 0) + 1;
 
-        if ($canCache) {
-            $cached = $isModuleSite
-                ? $this->cache->get($instance->outerClassString, $instance->identifier)
-                : ($namedClass !== null ? $this->cache->getNamedClass($namedClass) : null);
+            /** @var list<InstanceHookMetadata> $metadata */
+            $metadata = [];
+            /** @var RuntimeRegistryHandlerEntry[] $records */
+            $records = [];
+            /** @var array<string, int> $attributeOrdinals */
+            $attributeOrdinals = [];
+            $isModuleSite = $instance instanceof ModuleHookMetadata;
+            $namedClass = !$isModuleSite && !\str_contains($instance::class, '@anonymous')
+                ? $instance::class
+                : null;
+            $canCache = !$forceNoCache && ($isModuleSite || $namedClass !== null);
 
-            if ($cached !== null) {
-                $this->scanned[$instance] = true;
-                $this->weakRegistry[$instance] = $this->registerCachedEntries($cached, $instance);
-                return;
-            }
-        }
+            if ($canCache) {
+                $cached = $isModuleSite
+                    ? $this->cache->get($instance->outerClassString, $instance->identifier)
+                    : ($namedClass !== null ? $this->cache->getNamedClass($namedClass) : null);
 
-        $ref = new ReflectionClass($instance);
-
-        $this->scanMethodHooks(
-            $ref,
-            function (\ReflectionMethod $method, Action|Filter $attr, string $visibility, string $type) use ($instance, &$records, &$metadata, $canCache, &$attributeOrdinals): void {
-                $targetName = $method->getName();
-                $ordinalKey = 'method:' . $targetName;
-                $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
-
-                $entryMeta = new InstanceHookMetadata(
-                    hook: $attr->hook,
-                    type: $type,
-                    priority: $attr->priority,
-                    acceptedArgs: $attr->acceptedArgs,
-                    once: $attr->once,
-                    deferRegister: $attr->deferRegister,
-                    executeIf: $attr->executeIf,
-                    executeIfParams: $this->provider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
-                    registerIf: $attr->registerIf,
-                    registerIfParams: $this->provider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
-                    deferRegisterUntilHook: $attr->deferRegisterUntilHook,
-                    deferRegisterUntilHookParams: $this->provider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
-                    hookParams: $this->provider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
-                    hookArgNames: $this->provider->buildCallablePlanFromReflector($method)['params'],
-                    tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
-                    tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
-                    tagCallableParams: $this->provider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
-                    target: 'method',
-                    targetName: $targetName,
-                    visibility: $visibility,
-                    onUnregisterDo: $attr->onUnregisterDo,
-                    onUnregisterDoParams: $this->provider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
-                    debugDeferredRegistration: $attr->debugDeferredRegistration,
-                    debugDeferredRegistrationParams: $this->provider->buildCallablePlan($attr->debugDeferredRegistration instanceof \Closure ? $attr->debugDeferredRegistration : null),
-                    debugLiveRegistration: $attr->debugLiveRegistration,
-                    debugLiveRegistrationParams: $this->provider->buildCallablePlan($attr->debugLiveRegistration instanceof \Closure ? $attr->debugLiveRegistration : null),
-                    debugLiveUnregistration: $attr->debugLiveUnregistration,
-                    debugLiveUnregistrationParams: $this->provider->buildCallablePlan($attr->debugLiveUnregistration instanceof \Closure ? $attr->debugLiveUnregistration : null),
-                );
-
-                if ($canCache) {
-                    $metadata[] = $entryMeta;
+                if ($cached !== null) {
+                    $this->weakRegistry[$instance] = $this->registerCachedEntries($cached, $instance);
+                    $this->scanned[$instance] = true;
+                    return;
                 }
-                $this->provider->assertNullableSelfClosures($entryMeta, $instance);
-                $this->processMetadataEntry($entryMeta, $instance, $attributeIndex, $records);
             }
-        );
 
-        $this->scanPropertyHooks(
-            $ref,
-            function (\ReflectionProperty $property, Action|Filter $attr, string $visibility, string $type, string $target) use ($instance, &$records, &$metadata, $canCache, &$attributeOrdinals): void {
-                $targetName = $property->getName();
-                $ordinalKey = 'property:' . $targetName;
-                $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
+            $ref = new ReflectionClass($instance);
 
-                $entryMeta = new InstanceHookMetadata(
-                    hook: $attr->hook,
-                    type: $type,
-                    priority: $attr->priority,
-                    acceptedArgs: $attr->acceptedArgs,
-                    once: $attr->once,
-                    deferRegister: $attr->deferRegister,
-                    executeIf: $attr->executeIf,
-                    executeIfParams: $this->provider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
-                    registerIf: $attr->registerIf,
-                    registerIfParams: $this->provider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
-                    deferRegisterUntilHook: $attr->deferRegisterUntilHook,
-                    deferRegisterUntilHookParams: $this->provider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
-                    hookParams: $this->provider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
-                    hookArgNames: $this->provider->extractPropertyCallablePlan($property, $instance)['params'],
-                    tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
-                    tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
-                    tagCallableParams: $this->provider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
-                    target: $target,
-                    targetName: $targetName,
-                    visibility: $visibility,
-                    onUnregisterDo: $attr->onUnregisterDo,
-                    onUnregisterDoParams: $this->provider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
-                    debugDeferredRegistration: $attr->debugDeferredRegistration,
-                    debugDeferredRegistrationParams: $this->provider->buildCallablePlan($attr->debugDeferredRegistration instanceof \Closure ? $attr->debugDeferredRegistration : null),
-                    debugLiveRegistration: $attr->debugLiveRegistration,
-                    debugLiveRegistrationParams: $this->provider->buildCallablePlan($attr->debugLiveRegistration instanceof \Closure ? $attr->debugLiveRegistration : null),
-                    debugLiveUnregistration: $attr->debugLiveUnregistration,
-                    debugLiveUnregistrationParams: $this->provider->buildCallablePlan($attr->debugLiveUnregistration instanceof \Closure ? $attr->debugLiveUnregistration : null),
-                );
+            $this->scanMethodHooks(
+                $ref,
+                function (\ReflectionMethod $method, Action|Filter $attr, string $visibility, string $type) use ($instance, &$records, &$metadata, $canCache, &$attributeOrdinals): void {
+                    $targetName = $method->getName();
+                    $ordinalKey = 'method:' . $targetName;
+                    $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
 
-                if ($canCache) {
-                    $metadata[] = $entryMeta;
+                    $entryMeta = new InstanceHookMetadata(
+                        hook: $attr->hook,
+                        type: $type,
+                        priority: $attr->priority,
+                        acceptedArgs: $attr->acceptedArgs,
+                        once: $attr->once,
+                        deferRegister: $attr->deferRegister,
+                        executeIf: $attr->executeIf,
+                        executeIfParams: $this->provider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
+                        registerIf: $attr->registerIf,
+                        registerIfParams: $this->provider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
+                        deferRegisterUntilHook: $attr->deferRegisterUntilHook,
+                        deferRegisterUntilHookParams: $this->provider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
+                        hookParams: $this->provider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
+                        hookArgNames: $this->provider->buildCallablePlanFromReflector($method)['params'],
+                        tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
+                        tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
+                        tagCallableParams: $this->provider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
+                        target: 'method',
+                        targetName: $targetName,
+                        visibility: $visibility,
+                        onUnregisterDo: $attr->onUnregisterDo,
+                        onUnregisterDoParams: $this->provider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
+                        debugDeferredRegistration: $attr->debugDeferredRegistration,
+                        debugDeferredRegistrationParams: $this->provider->buildCallablePlan($attr->debugDeferredRegistration instanceof \Closure ? $attr->debugDeferredRegistration : null),
+                        debugLiveRegistration: $attr->debugLiveRegistration,
+                        debugLiveRegistrationParams: $this->provider->buildCallablePlan($attr->debugLiveRegistration instanceof \Closure ? $attr->debugLiveRegistration : null),
+                        debugLiveUnregistration: $attr->debugLiveUnregistration,
+                        debugLiveUnregistrationParams: $this->provider->buildCallablePlan($attr->debugLiveUnregistration instanceof \Closure ? $attr->debugLiveUnregistration : null),
+                    );
+
+                    if ($canCache) {
+                        $metadata[] = $entryMeta;
+                    }
+                    $this->provider->assertNullableSelfClosures($entryMeta, $instance);
+                    $this->processMetadataEntry($entryMeta, $instance, $attributeIndex, $records);
                 }
-                $this->provider->assertNullableSelfClosures($entryMeta, $instance);
-                $this->processMetadataEntry($entryMeta, $instance, $attributeIndex, $records);
-            }
-        );
+            );
 
-        $this->scanned[$instance] = true;
-        $this->weakRegistry[$instance] = $records;
+            $this->scanPropertyHooks(
+                $ref,
+                function (ReflectionProperty $property, Action|Filter $attr, string $visibility, string $type, string $target) use ($instance, &$records, &$metadata, $canCache, &$attributeOrdinals): void {
+                    $targetName = $property->getName();
+                    $ordinalKey = 'property:' . $targetName;
+                    $attributeIndex = $attributeOrdinals[$ordinalKey] = ($attributeOrdinals[$ordinalKey] ?? -1) + 1;
 
-        if ($canCache && $metadata !== []) {
-            if ($isModuleSite) {
-                $this->cache->set($instance->outerClassString, $instance->identifier, $metadata);
-            } elseif ($namedClass !== null) {
-                $this->cache->setNamedClass($namedClass, $metadata);
+                    $entryMeta = new InstanceHookMetadata(
+                        hook: $attr->hook,
+                        type: $type,
+                        priority: $attr->priority,
+                        acceptedArgs: $attr->acceptedArgs,
+                        once: $attr->once,
+                        deferRegister: $attr->deferRegister,
+                        executeIf: $attr->executeIf,
+                        executeIfParams: $this->provider->buildCallablePlan($attr->executeIf instanceof \Closure ? $attr->executeIf : null),
+                        registerIf: $attr->registerIf,
+                        registerIfParams: $this->provider->buildCallablePlan($attr->registerIf instanceof \Closure ? $attr->registerIf : null),
+                        deferRegisterUntilHook: $attr->deferRegisterUntilHook,
+                        deferRegisterUntilHookParams: $this->provider->buildCallablePlan($attr->deferRegisterUntilHook instanceof \Closure ? $attr->deferRegisterUntilHook : null),
+                        hookParams: $this->provider->buildCallablePlan($attr->hook instanceof \Closure ? $attr->hook : null),
+                        hookArgNames: $this->provider->extractPropertyCallablePlan($property, $instance)['params'],
+                        tags: $attr->tag instanceof \Closure ? [] : $attr->tag,
+                        tagCallable: $attr->tag instanceof \Closure ? $attr->tag : null,
+                        tagCallableParams: $this->provider->buildCallablePlan($attr->tag instanceof \Closure ? $attr->tag : null),
+                        target: $target,
+                        targetName: $targetName,
+                        visibility: $visibility,
+                        onUnregisterDo: $attr->onUnregisterDo,
+                        onUnregisterDoParams: $this->provider->buildCallablePlan($attr->onUnregisterDo instanceof \Closure ? $attr->onUnregisterDo : null),
+                        debugDeferredRegistration: $attr->debugDeferredRegistration,
+                        debugDeferredRegistrationParams: $this->provider->buildCallablePlan($attr->debugDeferredRegistration instanceof \Closure ? $attr->debugDeferredRegistration : null),
+                        debugLiveRegistration: $attr->debugLiveRegistration,
+                        debugLiveRegistrationParams: $this->provider->buildCallablePlan($attr->debugLiveRegistration instanceof \Closure ? $attr->debugLiveRegistration : null),
+                        debugLiveUnregistration: $attr->debugLiveUnregistration,
+                        debugLiveUnregistrationParams: $this->provider->buildCallablePlan($attr->debugLiveUnregistration instanceof \Closure ? $attr->debugLiveUnregistration : null),
+                    );
+
+                    if ($canCache) {
+                        $metadata[] = $entryMeta;
+                    }
+                    $this->provider->assertNullableSelfClosures($entryMeta, $instance);
+                    $this->processMetadataEntry($entryMeta, $instance, $attributeIndex, $records);
+                }
+            );
+
+            $this->scanned[$instance] = true;
+            $this->weakRegistry[$instance] = $records;
+
+            if ($canCache && $metadata !== []) {
+                if ($isModuleSite) {
+                    $this->cache->set($instance->outerClassString, $instance->identifier, $metadata);
+                } elseif ($namedClass !== null) {
+                    $this->cache->setNamedClass($namedClass, $metadata);
+                }
             }
+        } finally {
+            $this->registrationInProgress[$instance]--;
+            $this->reconcileBookkeeping(false);
         }
     }
     /**
@@ -360,29 +472,73 @@ class WPHooksInstanceRegistry
      * clears internal tracking. Calling this on an instance that was never
      * registered is a no-op.
      * @api
-     * @param object|ModuleHookMetadata $instance The instance whose hooks should be removed.
-     * @return array{
+     * @template TReturn of object{
      *      liveRegistration:int,
      *      deferredRegistration:int
      * }
+     * @param object|ModuleHookMetadata $instance The instance whose hooks should be removed.
+     * @return TReturn
      */
     #[Filter(self::UNREGISTER_HOOKS)]
-    public function unregisterHooksOn(object $instance): array
+    public function unregisterHooksOn(object $instance): object
     {
-        $deferred = (int) $this->instanceRegistryDeferredHookManager->unregisterInstanceClassDeferredEntries($instance);
+        $deferredRegistration = 0;
+        $liveRegistration = 0;
+        /** @var TReturn $count */
+        $count = new class($liveRegistration, $deferredRegistration, $this->self) {
+            /**
+             * @param WeakReference<WPHooksInstanceRegistry> $registryRef
+             */
+            public function __construct(
+                public private(set) int &$liveRegistration,
+                public private(set) int &$deferredRegistration,
+                private WeakReference $registryRef
+            ) {}
 
-        if (!isset($this->weakRegistry[$instance])) {
-            return ['liveRegistration' => 0, 'deferredRegistration' => $deferred];
-        }
-        $live = 0;
-        foreach ($this->weakRegistry[$instance] as $record) {
-            $record->releaseFromPool();
-            $live++;
+            public function __destruct()
+            {
+                $this->registryRef->get()?->reconcileBookkeeping(false);
+            }
+        };
+
+        if (($this->unregistrationInProgress[$instance] ?? 0) > 0) {
+            $this->logger->warning(__METHOD__, "Cannot unregister hooks on the same instance that is currently on the process of being wiped, try again later", [
+                'instance' => \get_debug_type($instance),
+                'backtrace' => WPHooksBacktrace::capture(),
+                'currentHookTimeline' => \current_filter()
+            ]);
+            return $count;
         }
 
-        unset($this->weakRegistry[$instance]);
-        unset($this->scanned[$instance]);
-        return ['liveRegistration' => $live, 'deferredRegistration' => $deferred];
+        if (($this->registrationInProgress[$instance] ?? 0) > 0) {
+            $this->logger->warning(__METHOD__, "Cannot unregister hooks on the same instance that is currently on the process of being built, try again later", [
+                'instance' => \get_debug_type($instance),
+                'backtrace' => WPHooksBacktrace::capture(),
+                'currentHookTimeline' => \current_filter()
+            ]);
+            return $count;
+        }
+
+        try {
+            $this->unregistrationInProgress[$instance] = ($this->unregistrationInProgress[$instance] ?? 0) + 1;
+            $deferredRegistration = (int) $this->instanceRegistryDeferredHookManager->unregisterInstanceClassDeferredEntries($instance);
+
+            if (!isset($this->weakRegistry[$instance])) return $count;
+            $records = $this->weakRegistry[$instance];
+            foreach ($records as $idx => $record) {
+                if ($record->releasedFromPool) continue;
+                $record->releaseFromPool();
+                unset($records[$idx]);
+                $liveRegistration++;
+            }
+
+            unset($this->weakRegistry[$instance]);
+            unset($this->scanned[$instance]);
+
+            return $count;
+        } finally {
+            $this->unregistrationInProgress[$instance]--;
+        }
     }
 
     /**
@@ -797,22 +953,58 @@ class WPHooksInstanceRegistry
         if ($records === []) {
             return 0;
         }
-
-        $count = 0;
-        $remaining = [];
-
-        foreach ($records as $record) {
-            if (!$matches($record)) {
-                $remaining[] = $record;
-                continue;
-            }
-
-            $record->releaseFromPool();
-            $count++;
+        if (($this->registrationInProgress[$instance] ?? 0) > 0) {
+            $this->logger->warning(__METHOD__, "Cannot unregister hooks on an instance that is currently on the process of being registered.", [
+                'instance' => \get_debug_type($instance),
+                'backtrace' => WPHooksBacktrace::capture(),
+                'currentHookTimeline' => \current_filter()
+            ]);
+            return 0;
         }
 
-        $this->weakRegistry[$instance] = $remaining;
+        if (($this->unregistrationInProgress[$instance] ?? 0) > 0) {
+            $this->logger->warning(__METHOD__, "Cannot unregister hooks on an instance that is currently on the process of being wiped.", [
+                'instance' => \get_debug_type($instance),
+                'backtrace' => WPHooksBacktrace::capture(),
+                'currentHookTimeline' => \current_filter()
+            ]);
+            return 0;
+        }
 
+        $count = 0;
+
+        foreach ($records as $idx => $record) {
+            if ($record->releasedFromPool || !$matches($record)) {
+                unset($records[$idx]);
+                continue;
+            }
+            if (($this->unregistrationInProgress[$record] ?? 0) > 0) {
+                $this->logger->warning(__METHOD__, "Cannot unregister entry that currently on the process of being unregistered.", [
+                    'handlerLabel' => $record->invokerLabel,
+                    'backtrace' => WPHooksBacktrace::capture(),
+                    'currentHookTimeline' => \current_filter()
+                ]);
+                unset($records[$idx]);
+                continue;
+            }
+            if (($this->registrationInProgress[$record] ?? 0) > 0) {
+                $this->logger->warning(__METHOD__, "Cannot unregister entry that currently on the process of being registered.", [
+                    'handlerLabel' => $record->invokerLabel,
+                    'backtrace' => WPHooksBacktrace::capture(),
+                    'currentHookTimeline' => \current_filter()
+                ]);
+                unset($records[$idx]);
+                continue;
+            }
+            try {
+                $this->unregistrationInProgress[$record] = ($this->unregistrationInProgress[$record] ?? 0) + 1;
+                $record->releaseFromPool();
+                $count++;
+            } finally {
+                $this->unregistrationInProgress[$record]--;
+                $this->updateSnapshotGlobalHookCount();
+            }
+        }
         return $count;
     }
 
@@ -911,9 +1103,15 @@ class WPHooksInstanceRegistry
     {
         /** @var list<RuntimeRegistryHandlerEntry> $records */
         $records = [];
-
+        /**
+         * Attribute closures are templates shared by cached metadata. Fork them
+         * per live registration so sibling instances (and repeated cache hits)
+         * never share closure-local static state.
+         * @var \WeakMap<\Closure, array<int, \Closure>>|null $forks
+         */
+        $forks = new \WeakMap();
         foreach ($entries as $attributeIndex => $entry) {
-            $this->processMetadataEntry($entry, $instance, $attributeIndex, $records);
+            $this->processMetadataEntry($entry, $instance, $attributeIndex, $records, $forks);
         }
 
         return $records;
@@ -928,17 +1126,19 @@ class WPHooksInstanceRegistry
         InstanceHookMetadata $entryMeta,
         object $instance,
         int $attributeIndex,
-        array &$records
+        array &$records,
+        ?\WeakMap $forks = null
     ): void {
+        global $wp_filter;
         $isDeferred = $entryMeta->deferRegister || $entryMeta->deferRegisterUntilHook !== null;
 
         /**
          * Attribute closures are templates shared by cached metadata. Fork them
          * per live registration so sibling instances (and repeated cache hits)
          * never share closure-local static state.
-         * @var \WeakMap<\Closure, array<int, \Closure>> $forks
+         * @var \WeakMap<\Closure, array<int, \Closure>>|null $forks
          */
-        $forks = new \WeakMap();
+        $forks ??= new \WeakMap();
 
         if (!$isDeferred) {
             $gatePassed = $this->provider->evaluateRegistrationGate(
@@ -951,7 +1151,7 @@ class WPHooksInstanceRegistry
                 $ownerLabel = $instance instanceof ModuleHookMetadata
                     ? $instance->outerClassString . '->' . $instance->identifier
                     : $instance::class;
-                $this->logger->info(
+                SharedUtils::isDevelopment() && $this->logger->info(
                     __METHOD__,
                     'registerIf for ' . $ownerLabel . '->' . $entryMeta->targetName . ' with hook ' . self::describeHook($entryMeta->hook) . ' and priority ' . (string) $entryMeta->priority . ' skipped'
                 );
@@ -979,14 +1179,21 @@ class WPHooksInstanceRegistry
             $this->instanceRegistryDeferredHookManager->deferManualRegistration(
                 entry: $record,
                 deferRegisterUntilHook: $deferUntil,
+                entryMeta: $entryMeta,
                 activateEntry: $this->activateRuntimeEntry
             );
         } else {
-            $record->setOnEntryRemovalCallback($this->entryRemovalCommand);
-            $records[] = $record->register();
-            $weakRefRecord = \WeakReference::create($record);
-            $this->entriesByInvokers[$handler] = $weakRefRecord;
+            try {
+                $this->registrationInProgress[$record] = ($this->registrationInProgress[$record] ?? 0) + 1;
+                $record->setOnEntryRemovalCallback($this->entryRemovalCommand);
+                $records[] = $record->register();
+                if ($record->hasCallbackRegisteredOnWordpress()) $this->wpHookDestructCommand[$wp_filter[$record->hook]] ??= $this->createWPHookDestructCommand($record->hook);
+                $this->entriesByInvokers[$handler] = $record->self;
+            } finally {
+                $this->registrationInProgress[$record]--;
+            }
         }
+        $this->updateSnapshotGlobalHookCount();
     }
 
     /**
@@ -1078,7 +1285,7 @@ class WPHooksInstanceRegistry
         bool $isDeferred,
         \WeakMap $forks
     ): array {
-        $weakRef = \WeakReference::create($instance);
+        $weakRef = WeakReference::create($instance);
         $hookName = $this->resolveInstanceHookName($metadata, $instance, $forks);
         $resolvedTags = $this->resolveInstanceTags($metadata, $instance, $forks);
 
@@ -1198,23 +1405,80 @@ class WPHooksInstanceRegistry
         get {
             if ($this->activateRuntimeEntry !== null) return $this->activateRuntimeEntry;
             $self = $this->self;
-            return $this->activateRuntimeEntry = static function (DeferredHookEntryHandler $data) use ($self): bool {
-                $self = $self->get() ?? null;
-                if ($self === null) return false;
-                $owner = $data->instance?->get();
+            return $this->activateRuntimeEntry = static function (DeferredHookEntryHandler $deferredEntry) use ($self): bool {
+                global $wp_filter;
+                $registry = $self->get() ?? null;
+                if ($registry === null) return false;
+
+                /** @var \WeakMap<DeferredHookEntryHandler, object{
+                 *  lock: bool,
+                 *  transferred: bool,
+                 *  activeEntry: ?WeakReference<RuntimeRegistryHandlerEntry>,
+                 * }> */
+                static $deferredActivationGuard = new \WeakMap();
+                $deferredActivationGuard[$deferredEntry] ??= new class($self, $deferredEntry->handler->label, __METHOD__) {
+                    public bool $lock = false;
+                    public bool $transferred = false;
+                    /** @var ?WeakReference<RuntimeRegistryHandlerEntry> */
+                    public ?WeakReference $activeEntry = null;
+                    /**
+                     * @param WeakReference<WPHooksInstanceRegistry> $registryRef
+                     */
+                    public function __construct(
+                        private WeakReference $registryRef,
+                        public readonly string $handlerLabel,
+                        public readonly string $logLocation
+                    ) {}
+
+                    public function __destruct()
+                    {
+                        if (WPHooksInstanceRegistry::$shutdownPhase) return;
+                        $entry = $this->activeEntry?->get() ?? null;
+                        $registry = $this->registryRef->get() ?? null;
+                        if ($registry === null) return;
+                        $logLocation = $this->logLocation . '::' . __FUNCTION__ . '()';
+
+                        \Closure::bind(static function (WPHooksInstanceRegistry $registry, ?RuntimeRegistryHandlerEntry $entry, string $handlerLabel, string $logLocation) {
+                            $result = $entry?->hasCallbackRegisteredOnWordpress() ?? false;
+                            if (!$result) $entry?->releaseFromPool();
+
+                            SharedUtils::isDevelopment() && $registry->logger->debug($logLocation, 'Deferred hook activation result:', [
+                                'activatedHandler' => $handlerLabel,
+                                'entryIsStillActiveOnLiveRegistrationPool' => ($entry?->hasCallbackRegisteredOnWordpress() ?? false) ? true : false,
+                                'entryObjectID' => $entry === null ? 'GC (Garbage Collected)' : 'Still alive: #' . \spl_object_id($entry),
+                                'trace' => !$result ? WPHooksBacktrace::capture() : "No trace for successful activation."
+                            ]);
+                            $registry->reconcileBookkeeping(false);
+                        }, null, $registry)($registry, $entry, $this->handlerLabel, $logLocation);
+                    }
+                };
+
+                if ($deferredActivationGuard[$deferredEntry]->transferred || $deferredActivationGuard[$deferredEntry]->lock) return false;
+
+                $owner = $deferredEntry->instance?->get();
                 if ($owner === null) return false;
+                $record = RuntimeRegistryHandlerEntry::fromDeferredEntryDTO($deferredEntry);
+                $deferredActivationGuard[$deferredEntry]->activeEntry = $record->self;
 
-                $record = RuntimeRegistryHandlerEntry::fromDeferredEntryDTO($data);
-                $weakRefRecord = \WeakReference::create($record);
-
-                $records = $self->weakRegistry[$owner] ?? [];
-                $record->setOnEntryRemovalCallback($self->entryRemovalCommand);
-                $records[] = $record->register();
-                $self->weakRegistry[$owner] = $records;
-                $self->entriesByInvokers[$record->handler] = $weakRefRecord;
-                SharedUtils::isDevelopment() && $self->logger->debug(__METHOD__, 'Activated deferred hook ' . $data->handler->label);
-
-                return true;
+                try {
+                    $deferredActivationGuard[$deferredEntry]->lock = true;
+                    $registry->registrationInProgress[$record] = ($registry->registrationInProgress[$record] ?? 0) + 1;
+                    $records = $registry->weakRegistry[$owner] ?? [];
+                    $record->setOnEntryRemovalCallback($registry->entryRemovalCommand);
+                    $records[] = $record;
+                    $registry->entriesByInvokers[$record->handler] = $record->self;
+                    $registry->weakRegistry[$owner] = $records;
+                    $record->register();
+                    if ($record->hasCallbackRegisteredOnWordpress()) $registry->wpHookDestructCommand[$wp_filter[$record->hook]] ??= $registry->createWPHookDestructCommand($record->hook);
+                    /**
+                     * Mark true regardless outcome, wordpress hook registration return type always `true`
+                     * Registry forbid removal during activation, but Wordpress hook registry is still authoritative one, any mutation there must be respected.
+                     */
+                    return $deferredActivationGuard[$deferredEntry]->transferred = true;
+                } finally {
+                    --$registry->registrationInProgress[$record];
+                    if (($registry->registrationInProgress[$record] ?? 0) === 0) $deferredActivationGuard[$deferredEntry]->lock = false;
+                }
             };
         }
     }
@@ -1235,46 +1499,153 @@ class WPHooksInstanceRegistry
                 HookInvoker $invoker,
                 bool $invokerDied = false,
             ) use ($self): void {
-                $self = $self->get() ?? null;
-                if ($self === null) return;
+                $registry = $self->get() ?? null;
+                if ($registry === null) return;
                 $entry = null;
 
                 /** @var \WeakMap<HookInvoker, int> */
                 static $dispatchDepth = new \WeakMap();
-                if (isset($dispatchDepth[$invoker]) && $dispatchDepth[$invoker] >= 1) return; // prevent same invoker double re-entrancy
+                if (($dispatchDepth[$invoker] ?? 0) >= 1) return; // prevent same invoker double re-entrancy
 
                 try {
                     $dispatchDepth[$invoker] = ($dispatchDepth[$invoker] ?? 0) + 1;
-                    $entry = isset($self->entriesByInvokers[$invoker])
-                        ? $self->entriesByInvokers[$invoker]->get()
-                        : null;
+                    $entry = ($registry->entriesByInvokers[$invoker] ?? null)?->get() ?? null;
                     if ($entry === null || $entry->releasedFromPool) return;
                     $entry->releaseFromPool();
                     if (!$invokerDied) return;
-
                     if (SharedUtils::isDevelopment()) {
-                        if ($self->clearingAllBookkeeping) return;
-                        $self->logger->debug(__METHOD__, "Unregistration via invoker destruction: {$entry->invokerLabel}", [
-                            'removalTrace' => RemovalTrace::capture(),
+                        if ($registry->clearingAllBookkeeping) return;
+                        $registry->logger->debug(__METHOD__, "Unregistration via invoker destruction: {$entry->invokerLabel}", [
+                            'removalTrace' => WPHooksBacktrace::capture(),
+                            'currentHookTimeline' => \current_filter()
                         ]);
                     }
                 } finally {
-                    if (isset($dispatchDepth[$invoker])) $dispatchDepth[$invoker]--;
+                    $dispatchDepth[$invoker]--;
                 }
             };
         }
     }
 
-    private function cleanUpInstance(RuntimeRegistryHandlerEntry $entry): void
+    /** @var callable(RuntimeRegistryHandlerEntry $entry): void */
+    private ?\Closure $entryRemovalCommand = null {
+        get {
+            if ($this->entryRemovalCommand !== null) return $this->entryRemovalCommand;
+            $self = $this->self;
+            $queuedHooksCleaner = $this->queuedHooksCleaner;
+            return $this->entryRemovalCommand = static function (RuntimeRegistryHandlerEntry $entry) use ($queuedHooksCleaner, $self): void {
+                $queuedHooksCleaner->scheduleCleanUpCallback($entry);
+                $registry = $self->get();
+                if ($registry === null) return;
+
+                /**
+                 * @var \WeakMap<RuntimeRegistryHandlerEntry, object>
+                 */
+                static $finalizer = new \WeakMap();
+                $finalizer[$entry] ??= new class($self) {
+                    /**
+                     * @param \WeakReference<WPHooksInstanceRegistry> $registryRef
+                     */
+                    public function __construct(private \WeakReference $registryRef) {}
+                    public function __destruct()
+                    {
+                        $registry = $this->registryRef->get();
+                        if ($registry === null) return;
+                        $registry->reconcileBookkeeping(false);
+                    }
+                };
+
+                try {
+                    $registry->unregistrationInProgress[$entry] = ($registry->unregistrationInProgress[$entry] ?? 0) + 1;
+                    SharedUtils::isDevelopment() && $registry->logger->debug(__METHOD__, "Removing runtime entry: {$entry->invokerLabel}");
+                    $registry->cleanUpInstance($entry);
+                } finally {
+                    $registry->unregistrationInProgress[$entry]--;
+                }
+            };
+        }
+    }
+    protected function cleanUpInstance(RuntimeRegistryHandlerEntry $entry): void
     {
         $owner = $entry->owner?->get();
         if ($owner === null || !isset($this->weakRegistry[$owner])) return;
         $handler = $entry->handler;
-        $this->weakRegistry[$owner] = array_filter(
-            $this->weakRegistry[$owner],
-            static fn(RuntimeRegistryHandlerEntry $record): bool => $record !== $entry,
-        );
-        if ($handler === null) return;
-        if (isset($this->entriesByInvokers[$handler])) unset($this->entriesByInvokers[$handler]);
+        $snapshotRecords = $this->weakRegistry[$owner];
+        try {
+            $this->weakRegistry[$owner] = array_filter(
+                $snapshotRecords,
+                static fn(RuntimeRegistryHandlerEntry $record): bool => $record !== $entry,
+            );
+            unset($entry);
+            if ($handler === null) return;
+            if (isset($this->entriesByInvokers[$handler])) unset($this->entriesByInvokers[$handler]);
+        } finally {
+            unset($snapshotRecords);
+            $this->updateSnapshotGlobalHookCount();
+        }
+    }
+    /**
+     * @param non-empty-string $hookName WP_Hook hook name
+     */
+    protected function createWPHookDestructCommand(string $hookName)
+    {
+        return new class($this->self, $hookName, __METHOD__ . '()') {
+            /**
+             * @param WeakReference<WPHooksInstanceRegistry> $registryWeakRef
+             */
+            public function __construct(
+                private private(set) WeakReference $registryWeakRef,
+                public readonly string $hookName,
+                private readonly string $logLocation
+            ) {}
+            public function __destruct()
+            {
+                global $wp_filter;
+                $registry = $this->registryWeakRef->get();
+                if ($registry === null || WPHooksInstanceRegistry::$shutdownPhase) return;
+                $logLocation = $this->logLocation . '::' . __FUNCTION__ . '()';
+                // replaced?
+                if (($wp_filter[$this->hookName] ?? null) instanceof \WP_Hook) {
+                    /**
+                     * @param self $sentinel `self` in closure refers to bounded class, not this anon class.
+                     * But LSP lexical scope still treat as this anon class though, so full autocomplete still working.
+                     */
+                    $cb = $this->closureBindRegistry(static function (WPHooksInstanceRegistry $registry, string $hookName, object $sentinel) use ($logLocation) {
+                        global $wp_filter;
+                        $registry->reconcileBookkeeping(false);
+                        $wpHook = $wp_filter[$hookName] ?? null;
+                        if ($wpHook === null) return;
+                        SharedUtils::isDevelopment() && $registry->logger->debug($logLocation, "WP_Hook object GC\'ed: Affected hook name: {$hookName}, but WP_Hook being re-added/replaced. Rehooking sentinel.");
+                        $registry->wpHookDestructCommand[$wpHook] ??= clone $sentinel;
+                    });
+                    $cb($registry, $this->hookName, $this);
+                    return;
+                }
+
+                $cb = $this->closureBindRegistry(static function (WPHooksInstanceRegistry $registry, string $hookName) use ($logLocation) {
+                    if ($registry->weakRegistry->count() === 0) return;
+                    $registry->reconcileBookkeeping(false);
+                    SharedUtils::isDevelopment() && $registry->logger->debug($logLocation, "WP_Hook object GC\'ed: Affected hook name: {$hookName}", [
+                        'backtrace' => WPHooksBacktrace::capture(),
+                        'currentHookTimeline' => \current_filter()
+                    ]);
+                });
+                $cb($registry, $this->hookName);
+                $registry->updateSnapshotGlobalHookCount();
+            }
+
+            /**
+             * @template T
+             * @param T $callback
+             * @param-closure-this WPHooksInstanceRegistry $callback 
+             * @return T
+             */
+            private function closureBindRegistry(\Closure $callback): ?\Closure
+            {
+                $registry = $this->registryWeakRef->get();
+                if (!$registry) return null;
+                return \Closure::bind($callback, null, $registry);
+            }
+        };
     }
 }

@@ -209,10 +209,10 @@ class JobDataFactory
                     $processedSocialMedia
                 ));
             }
+            return $customFields;
         } catch (\Exception $e) {
             Logger::error('Factory', 'CustomFieldsService::processCustomFields error: ' . $e->getMessage());
-        } finally {
-            return $customFields;
+            return [];
         }
     }
     /**

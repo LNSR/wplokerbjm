@@ -20,13 +20,12 @@ final class ConditionEvaluator
 {
     public static bool $shutdownPhase = false;
     public static $shutdownRegistered = false;
-    /** @var \WeakReference<self> */
-    private readonly \WeakReference $self;
+    /** @var \WeakReference<static> */
+    public protected(set) \WeakReference $self { get => $this->self ??= \WeakReference::create($this); }
     public function __construct(
         private readonly ArgumentResolver $resolver,
         private readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
-        $this->self = \WeakReference::create($this);
         if (self::$shutdownRegistered) return;
         \register_shutdown_function(static fn() => self::$shutdownPhase = true);
         self::$shutdownRegistered = true;

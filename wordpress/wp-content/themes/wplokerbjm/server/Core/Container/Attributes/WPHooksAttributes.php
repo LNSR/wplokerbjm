@@ -108,7 +108,6 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * - `Action` and `Filter` are `IS_REPEATABLE`: stacking several attributes on
  *   one member registers several hooks — that is the intended multi-priority
  *   pattern.
- *
  * ---------------------------------------------------------------------------
  * ## Feature matrix
  * ---------------------------------------------------------------------------
@@ -143,9 +142,12 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  * - **A deferred entry that nothing activates never registers**, silently.
  * - **Registration-time work is boot-time work**: `hook`/`tag`/
  *   `deferRegisterUntilHook` closures run on every cold boot during
- *   registration. Keep them deterministic.
+ *   registration, keep them deterministic.
+ *
+ * Leaving deferred hook registrations dormant is harmless (at that state invokers & entries aren't available globally) besides extra memory usage overhead, feel free to remove them only when their order clash with other hooks position.
  *
  * Required PHP: >= 8.5.
+ * Required Wordpress: >= 7.0.
  *
  * ! Recommended to boot from the MU-Plugin so scanning happens before any
  * ! plugin registers its own hooks.
@@ -188,7 +190,8 @@ abstract class BaseHookAttribute
      * ! WordPress passes *at most* this many args — declaring more arguments
      * ! than the hook provides yields missing/`null` values, not an error.
      *
-     * @param (\Closure(TParams...): bool)|null $executeIf dispatch-time guard, happens during do_action/apply_filters.
+     * @param (\Closure(TParams...): bool)|null $executeIf dispatch-time guard and versatile checkpoint interception before handler execution, happens when do_action/apply_filters invoking @see HookInvoker::__invoke(...$args).
+     * * Ideal for preventing premature service instantiation.
      * * Return `true` to run the handler, `false` to skip it.
      * * Parameter resolution order:
      *   1. a hook argument whose **name** matches the closure parameter name;
@@ -227,7 +230,7 @@ abstract class BaseHookAttribute
      * ! injection for property hooks; prefer container-resolvable or
      * ! zero-parameter gates there. But for InstanceRegistry the getter backed property need to be initialized first
      *
-     * @param (\Closure(TParams...): bool)|null $registerIf Registration gate, simply add_action/add_filter wrapper with condition.
+     * @param (\Closure(TParams...): bool)|null $registerIf Registration gate interception point, simply convenience way to express condition wrapper for add_action/add_filter.
      * * Return `true` to attach the hook, `false` to skip it.
      * * Non-deferred entries are evaluated once, at registration time.
      * * Deferred entries (`deferRegister` / `deferRegisterUntilHook`) are
@@ -239,7 +242,7 @@ abstract class BaseHookAttribute
      *   container-resolvable, have owner(`?self`) or has a default).
      * * A non-bool result is treated as `false`.
      * ! A `false` gate is silent apart from a warning log — the hook simply does not exist.
-     * ! Removing deferred registration during this gate evaluation won't cancel registration transition to active when succeed.
+     * ! Removing same deferred registration during this gate evaluation won't cancel `registerIf` success transition to active.
      * * Keep side effect predictable and minimal, side effect for its own hook registration management it's intended.
      * 
      * @param (\Closure(TParams...): array)|array $tag Tag(s) used by the
@@ -306,7 +309,7 @@ abstract class BaseHookAttribute
      * * If registered on hook `shutdown`, it's noop, registry internally guard using this condition.
      * ! The instance registry binds the cleanup to the invoker/entry, not the owner:
      * ! if the owner dies first the chain event command cleanup still runs from the registry entry @see HandlerEntryTrait::__destruct or @see ModuleHookMetadata::__destruct.
-     * ! Some 3rd party plugins that touch global `$wp_filter` potentially could retain refcount of invoker, manual remove_all_*() won't guarantee OnUnregisterDo could run deterministically.
+     * ! Some 3rd party plugins that touch global `$wp_filter` could increase refcount of invoker and WP_Hook object simultenously, manual remove_all_*() won't guarantee OnUnregisterDo could run deterministically(really rare cases), so prefer explicit api removal from corresponding registry path.
      * 
      * @param (\Closure(DeferredRegistrationInfoDTO|TParams...): void)|null $debugDeferredRegistration
      *   Observability probe for the deferred-pool lifecycle. Invoked with {@see DeferredRegistrationInfoDTO}

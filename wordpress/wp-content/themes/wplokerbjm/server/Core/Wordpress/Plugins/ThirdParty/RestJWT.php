@@ -19,7 +19,9 @@ final class WPRestJWTHooks implements PluginConfigInterface
         return PluginList::JwtAuthenticationForWpRestApi->isActive();
     }
 
-    #[Filter('jwt_auth_expire')]
+    #[Filter('jwt_auth_expire', 11, registerIf: static function (): bool {
+        return self::isActive();
+    })]
     public function setTokenDuration(): int
     {
         $duration = 60 * 60 * 24 * 1; // 1 days

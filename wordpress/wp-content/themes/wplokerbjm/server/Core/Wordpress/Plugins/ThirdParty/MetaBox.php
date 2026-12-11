@@ -22,7 +22,9 @@ final class MetaBox implements PluginConfigInterface
         return PluginList::MetaBox->isActive();
     }
 
-    #[Action('plugins_loaded', 0, once: true)]
+    #[Action('plugins_loaded', 0, once: true, registerIf: static function (): bool {
+        return self::isActive();
+    })]
     public function boot(): void
     {
         $modules = [$this->registerCustomModels, $this->metaboxBugsPatch];
@@ -57,7 +59,7 @@ final class MetaBox implements PluginConfigInterface
                 #[Inject]
                 private PostTypes $postTypes;
 
-                #[Filter('rwmb_meta_boxes')]
+                #[Filter('rwmb_meta_boxes', 11)]
                 public function registerCustomFields(array $meta_boxes): array
                 {
                     $this->postTypes->registerLowonganPostType();

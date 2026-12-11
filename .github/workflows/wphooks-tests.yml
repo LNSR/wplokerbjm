@@ -36,7 +36,7 @@ concurrency:
 
 jobs:
   wphooks:
-    name: WPHookTests (PHP 8.5)
+    name: WPHookTests (PHP 8.6)
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -58,8 +58,10 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.5'
+          php-version: '8.6'
           coverage: none
+          extensions: mbstring, redis
+          ini-values: opcache.enable_cli=1, opcache.jit=tracing, opcache.jit_buffer_size=64M
           tools: composer:v2
 
       - name: Get Composer cache directory

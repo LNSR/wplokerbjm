@@ -239,10 +239,15 @@ class CacheTest extends WplokerbjmTestCase
         // Locks the _key() format of litespeed-cache/src/object-cache-wp.cls.php
         // so future LSCWP changes surface as a failing test.
         $key = 'job_grid_unit_' . time();
+        $blogPrefix = '';
+
+        if (function_exists('is_multisite') && is_multisite()) {
+            $blogPrefix = (string) get_current_blog_id() . ':';
+        }
 
         $group = CacheKey::OBJECT_CACHE_PREFIX;
         $expected = LSOC_PREFIX . ':'
-            . hash('sha256', '0:' . strlen($group) . ':' . $group . ':' . $key);
+            . substr(hash('sha256', strlen($blogPrefix) . ':' . $blogPrefix . strlen($group) . ':' . $group . ':' . $key), 0, 32);
 
         $this->assertSame($expected, $this->adapter->buildObjectCacheKey($key));
     }

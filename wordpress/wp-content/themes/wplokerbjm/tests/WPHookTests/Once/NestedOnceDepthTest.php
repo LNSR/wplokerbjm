@@ -19,7 +19,9 @@ use WPLokerBJM\Tests\Support\WplokerbjmTestCase;
  *    the consumed guard, not re-dispatched);
  *  - the invocation order is outer → mid → inner;
  *  - each inner invocation immediately cleans the queued OUTER once-entries,
- *    so none of the three hooks survive in `$wp_filter` once the chain unwinds.
+ *    so none of the three hooks survive in `$wp_filter` once the chain unwinds;
+ *  - removing/consuming an earlier priority of `nested_outer` from inside the
+ *    nested chain does NOT skip subsequent priorities (`20`, `30`) of `nested_outer`.
  */
 final class NestedOnceDepthTest extends WplokerbjmTestCase
 {
@@ -31,15 +33,21 @@ final class NestedOnceDepthTest extends WplokerbjmTestCase
         $this->flushQueuedRemovalsAfterDispatch = false;
     }
 
-    private ?NestedOnceService $nestedOnceService { 
+    private ?NestedOnceService $nestedOnceService {
         get {
             return $this->nestedOnceService ??= new class() {
-                public function __construct() {
-                   !\class_exists(NestedOnceService::class) && \class_alias(__CLASS__, NestedOnceService::class);
+                public function __construct()
+                {
+                    !\class_exists(NestedOnceService::class) && \class_alias(__CLASS__, NestedOnceService::class);
                 }
+
                 public array $log = [];
 
                 public int $outerRuns = 0;
+
+                public int $outerNextPriorityRuns = 0;
+
+                public int $outerAfterCleanupRuns = 0;
 
                 public int $midRuns = 0;
 
@@ -48,11 +56,25 @@ final class NestedOnceDepthTest extends WplokerbjmTestCase
 
                 public function outer(array $assertCallback): void
                 {
-                    if ($this->alreadyRun) $assertCallback[2](); // shouldnt run
+                    if ($this->alreadyRun) {
+                        $assertCallback[2](); // shouldnt run
+                    }
                     $this->outerRuns++;
                     $this->log[] = 'outer';
                     \do_action('nested_mid', $assertCallback);
                     \do_action('nested_outer', $assertCallback);
+                }
+
+                public function outerNextPriority(array $assertCallback): void
+                {
+                    $this->outerNextPriorityRuns++;
+                    $this->log[] = 'outer:20';
+                }
+
+                public function outerAfterCleanup(array $assertCallback): void
+                {
+                    $this->outerAfterCleanupRuns++;
+                    $this->log[] = 'outer:30';
                 }
 
                 public function mid(array $assertCallback): void
@@ -81,30 +103,45 @@ final class NestedOnceDepthTest extends WplokerbjmTestCase
 
     public function testNestedOnceChainRunsEachHandlerExactlyOnceAndCleansOuterEntriesImmediately(): void
     {
-        $registry = $this->createRegistry($this->nestedRegistrations());
+        $registry = $this->createContainerRegistry($this->nestedRegistrations());
         $registry->initialize();
 
-        // The outer hook is active; the deepest deferred descendant is not
-        // registered yet. (`nested_mid` intentionally carries the PHP_INT_MIN
-        // deferred-activation listener for `nested_inner`, so it is not
-        // asserted null here — its once handler is what must be absent.)
         $this->assertNotNull($this->findRegisteredHook('action', 'nested_outer'));
         $this->assertNull($this->findRegisteredHook('action', 'nested_inner'));
 
         $assertCallback = [
-            fn() => $this->assertNull($this->findRegisteredHook('action', 'nested_outer')),
+            function () {
+                $outerPriorities = \array_column(
+                    \array_values(\array_filter(
+                        $this->registeredHooks(),
+                        static fn(array $row): bool => $row['hook'] === 'nested_outer',
+                    )),
+                    'priority',
+                );
+                $this->assertSame([20, 30], $outerPriorities);
+            },
             fn() => $this->assertNull($this->findRegisteredHook('action', 'nested_mid')),
             $this->never(...),
         ];
         \do_action('nested_outer', $assertCallback);
         $this->assertNull($this->findRegisteredHook('action', 'nested_inner'));
 
-        // Each once-handler ran exactly once — the deepest re-entry of
-        // `nested_outer` (from inner()) did NOT re-run the outer handler.
+        // Each once-handler ran exactly once — including subsequent priorities on nested_outer.
         $this->assertSame(1, $this->nestedOnceService->outerRuns);
+        $this->assertSame(1, $this->nestedOnceService->outerNextPriorityRuns);
+        $this->assertSame(1, $this->nestedOnceService->outerAfterCleanupRuns);
         $this->assertSame(1, $this->nestedOnceService->midRuns);
         $this->assertSame(1, $this->nestedOnceService->innerRuns);
-        $this->assertSame(['outer', 'mid', 'inner'], $this->nestedOnceService->log);
+        $this->assertSame(
+            ['outer', 'mid', 'inner', 'outer:20', 'outer:30'],
+            $this->nestedOnceService->log
+        );
+
+        // Once queued removals flush, none of the once handlers remain registered.
+        $this->flushQueuedRemovalsAfterDispatch = true;
+        $this->assertNull($this->findRegisteredHook('action', 'nested_outer'));
+        $this->assertNull($this->findRegisteredHook('action', 'nested_mid'));
+        $this->assertNull($this->findRegisteredHook('action', 'nested_inner'));
     }
 
     /**
@@ -119,6 +156,30 @@ final class NestedOnceDepthTest extends WplokerbjmTestCase
                 'type' => 'action',
                 'hook' => 'nested_outer',
                 'priority' => 10,
+                'acceptedArgs' => 1,
+                'once' => true,
+                'deferRegister' => false,
+                'executeIf' => null,
+                'executeIfParams' => [],
+            ],
+            [
+                'class' => NestedOnceService::class,
+                'method' => 'outerNextPriority',
+                'type' => 'action',
+                'hook' => 'nested_outer',
+                'priority' => 20,
+                'acceptedArgs' => 1,
+                'once' => true,
+                'deferRegister' => false,
+                'executeIf' => null,
+                'executeIfParams' => [],
+            ],
+            [
+                'class' => NestedOnceService::class,
+                'method' => 'outerAfterCleanup',
+                'type' => 'action',
+                'hook' => 'nested_outer',
+                'priority' => 30,
                 'acceptedArgs' => 1,
                 'once' => true,
                 'deferRegister' => false,

@@ -75,11 +75,16 @@ class HttpUtils {
       .split(";")
       .map((p) => p.trim())
       .filter((cook) => {
-      const name = cook.split("=")[0] || "";
-      const lowerName = name.toLowerCase();
+        const name = cook.split("=")[0] || "";
+        const lowerName = name.toLowerCase();
 
-      return lowerName.startsWith("wordpress") || lowerName.startsWith("wp") || lowerName.startsWith(cookieJwtName);
-    }).join("; ");
+        return (
+          lowerName.startsWith("wordpress") ||
+          lowerName.startsWith("wp") ||
+          lowerName.startsWith(cookieJwtName)
+        );
+      })
+      .join("; ");
   }
   public static setCrossOriginIsolationHeaders(headers: Headers): void {
     headers.set("Cross-Origin-Opener-Policy", "same-origin");
@@ -313,8 +318,7 @@ const handleCacheAndTransform: Handle = async ({ event, resolve }) => {
   const cookie = event.request.headers.get("Cookie");
   const authenticated = isAuthenticated(cookie);
 
-  const publicCache =
-    "public, max-age=60, s-maxage=2592000, stale-while-revalidate=86400";
+  const publicCache = "public, no-cache, must-revalidate";
   const privateCache = "private, no-cache, must-revalidate";
   const devModeCache = !!event.locals.themeData.wpGraphqlNonce
     ? privateCache

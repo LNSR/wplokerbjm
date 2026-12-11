@@ -23,7 +23,7 @@ final class ContainerClosureIsolationTest extends WplokerbjmTestCase
         };
 
         $host = new ContainerForkHost();
-        $registry = $this->createRegistry(
+        $registry = $this->createContainerRegistry(
             [
                 $this->registration('first', 'container_fork_execute_a', $executeIf),
                 $this->registration('second', 'container_fork_execute_b', $executeIf),
@@ -47,7 +47,7 @@ final class ContainerClosureIsolationTest extends WplokerbjmTestCase
         };
 
         $host = new ContainerForkHost();
-        $registry = $this->createRegistry(
+        $registry = $this->createContainerRegistry(
             [
                 $this->registration('first', 'container_fork_register_a', registerIf: $registerIf),
                 $this->registration('second', 'container_fork_register_b', registerIf: $registerIf),
@@ -73,7 +73,7 @@ final class ContainerClosureIsolationTest extends WplokerbjmTestCase
         };
 
         $host = new ContainerForkHost();
-        $registry = $this->createRegistry(
+        $registry = $this->createContainerRegistry(
             [
                 $this->registration('first', $hook),
                 $this->registration('second', $hook),
@@ -108,7 +108,7 @@ final class ContainerClosureIsolationTest extends WplokerbjmTestCase
         };
 
         $host = new ContainerForkHost();
-        $registry = $this->createRegistry(
+        $registry = $this->createContainerRegistry(
             [
                 $this->registration('first', 'container_fork_deferred_a', deferRegisterUntilHook: $trigger),
                 $this->registration('second', 'container_fork_deferred_b', deferRegisterUntilHook: $trigger),

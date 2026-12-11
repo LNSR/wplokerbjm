@@ -44,17 +44,22 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Janitor\QueuedHooksCleaner;
 #[Injectable(skip: true)]
 class Core implements DefinitionProviderInterface
 {
-    public function __construct(private RobotLoader $robotLoader) {}
+    
+    public function __construct(private RobotLoader $robotLoader, public protected(set) string $namespace = 'WPLokerBJM') {}
 
     public function getDefinitions(): array
     {
-        $namespace = 'WPLokerBJM';
         $scanner = new DependencyAutowireScanner($this->robotLoader, excludedSubNamespaces: [
-            $namespace . '\\Core\\Container\\Support\\',
-            $namespace . '\\Tests\\',
+            $this->namespace . '\\Core\\Container\\Support\\',
+            $this->namespace . '\\Tests\\',
         ]);
         $autoWiredDefinitions = $scanner->scanForAutowirableClasses();
 
+        return \array_merge($autoWiredDefinitions, $this->wpHooksServices(), $this->dependencyService());
+    }
+
+    private function wpHooksServices(): array
+    {
         $sharedRegistryDeps = [
             QueuedHooksCleaner::class => \DI\autowire(QueuedHooksCleaner::class)->constructor(
                 \DI\get(HookLoggerInterface::class),
@@ -84,7 +89,7 @@ class Core implements DefinitionProviderInterface
                     )
                 ),
                 \DI\get(WPHookPlanProvider::class),
-                $namespace,
+                $this->namespace,
                 static fn() => \defined('WPLOKERBJM_TEST_ENV') ? get_stylesheet_directory() . "/tests/cache" : get_stylesheet_directory() . "/cache",
                 \DI\get(HookLoggerInterface::class),
             ),
@@ -129,13 +134,11 @@ class Core implements DefinitionProviderInterface
             ),
         ];
 
-        $core = [
+        return [
             ...$sharedRegistryDeps,
             ...$containerRegistryDeps,
             ...$instanceRegistryDeps,
         ];
-
-        return \array_merge($autoWiredDefinitions, $core, $this->dependencyService());
     }
 
     private function dependencyService(): array

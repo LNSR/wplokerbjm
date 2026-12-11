@@ -53,9 +53,7 @@ class RedisAdapter
      * Compute the exact Redis key LSCWP v7.x stores for a logical cache key.
      *
      * Mirrors @see WP_Object_Cache::_key() in
-     * litespeed-cache/src/object-cache-wp.cls.php:
-     * LSOC_PREFIX . ':' . hash('sha256',
-     *     strlen($prefix).':'.$prefix . strlen($group).':'.$group . ':'.$key)
+     * litespeed-cache/src/object-cache-wp.cls.php
      *
      * @param string $key Logical cache key written via Cache::set().
      */
@@ -71,7 +69,7 @@ class RedisAdapter
 
         return $this->getSalt()
             . ':'
-            . hash('sha256', strlen($blogPrefix) . ':' . $blogPrefix . strlen($group) . ':' . $group . ':' . $key);
+            . substr(hash('sha256', strlen($blogPrefix) . ':' . $blogPrefix . strlen($group) . ':' . $group . ':' . $key), 0, 32);
     }
 
     /**
@@ -199,6 +197,6 @@ class RedisAdapter
             . "\0"
             . (string) ($table_prefix ?? '');
 
-        return hash('sha256', $identity);
+        return substr(hash('sha256', $identity), 0, 16);
     }
 }

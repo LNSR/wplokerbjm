@@ -39,7 +39,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testBootGateIsSkippedAndEntryIsDeferred(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -59,7 +59,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testTriggerFiresAndActivatesWhenRegisterIfPasses(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -84,7 +84,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testSchedulerIsAFilterAndPassesTriggerValueThrough(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -109,7 +109,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
     public function testGateFailureKeepsEntryDeferredAndListenerRearms(): void
     {
         $allow = false;
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -139,7 +139,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testExecuteIfWithRequestScopedParamIsSkippedAtActivation(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -172,7 +172,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testTriggerClosureResolvesHookNameThroughContainer(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -206,7 +206,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
         // Real did_action() reads the $wp_actions global.
         $GLOBALS['wp_actions']['graphql_init'] = 1;
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -229,7 +229,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
     public function testActivationEarlierBeforeHookTriggerWillTriggerSchedulerUnregister(): void
     {
         $allow = false;
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -257,7 +257,7 @@ class DeferRegisterUntilHookContainerRegistryTest extends WplokerbjmTestCase
 
     public function testSchedulerRemovalOnSameHookDoesNotSkipAdjacentPriorities(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',

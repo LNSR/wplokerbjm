@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler;
 
 use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
+use WPLokerBJM\Core\Container\Support\WPHooks\Debug\WPHooksBacktrace;
 use WeakReference;
 use WPLokerBJM\Core\Container\Support\WPHooks\Debug\RemovalTrace;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\HookLoggerInterface;
@@ -99,10 +100,11 @@ final class DeferredSchedulerGuard
             'ownerClass' => $owner !== null ? ($owner instanceof ModuleHookMetadata ? $owner->ownershipPath : $owner::class) : null,
             'entryStillPooled' => true,
             'schedulerPresent' => false,
+            'currentHookTimeline' => \current_filter()
         ];
 
         if (SharedUtils::isDevelopment()) {
-            $context['removalTrace'] = RemovalTrace::capture();
+            $context['removalTrace'] = WPHooksBacktrace::capture();
         }
 
         $this->logger->warning(__METHOD__, 'Deferred hook scheduler was removed unexpectedly by a third party, deferred entry left dormant for manual activation.', $context);

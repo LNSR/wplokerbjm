@@ -36,17 +36,6 @@ final class Rankmath implements PluginConfigInterface
 	}
 
 	/**
-	 * Checks if the given URL is valid (not empty).
-	 * @param string $url The URL to check.
-	 * @return bool Returns true if the URL is valid, false otherwise.
-	 */
-	private static function checkUrl(string $url): bool
-	{
-		if (empty($url)) return false;
-		return true;
-	}
-
-	/**
 	 * Rank Math outputs incorrect og:image:type for AVIF images.
 	 * This filter corrects the type based on the image URL.
 	 * @see Image::add_image();
@@ -82,12 +71,13 @@ final class Rankmath implements PluginConfigInterface
 	 */
 	#[Filter(
 		'rank_math/indexing_api/publish_url',
+		acceptedArgs: 3,
 		deferRegister: true,
-		executeIf: static function (string $url): bool {
-			return self::checkUrl($url);
+		executeIf: static function (?self $self, string $url): bool {
+			return $self?->checkUrl($url) ?? false;
 		}
 	)]
-	public function RewritePublishUrl(string $url, array|\WP_Post|null $post, string $provider)
+	public function RewritePublishUrl(string $url, array|\WP_Post|null $post, string $provider): string
 	{
 		$headless = SharedUtils::headlessDomainRedirect();
 		$parts = function_exists('wp_parse_url') ? wp_parse_url($url) : parse_url($url);
@@ -109,12 +99,13 @@ final class Rankmath implements PluginConfigInterface
 	 */
 	#[Filter(
 		'rank_math/indexing_api/delete_url',
+		acceptedArgs: 2,
 		deferRegister: true,
-		executeIf: static function (string $url): bool {
-			return self::checkUrl($url);
+		executeIf: static function (?self $self, string $url): bool {
+			return $self?->checkUrl($url) ?? false;
 		}
 	)]
-	public function RewriteDeleteUrl(string $url, array|\WP_Post|null $post)
+	public function RewriteDeleteUrl(string $url, array|\WP_Post|null $post): string
 	{
 		$headless = SharedUtils::headlessDomainRedirect();
 		$parts = function_exists('wp_parse_url') ? wp_parse_url($url) : parse_url($url);
@@ -135,14 +126,7 @@ final class Rankmath implements PluginConfigInterface
 		'seo_analysis/after_set_url',
 		deferRegister: true,
 		executeIf: static function (SEO_Analyzer $analyzer): bool {
-			if (empty($analyzer) || !property_exists($analyzer, 'analyse_url')) {
-				return false;
-			}
-
-			$original = $analyzer->analyse_url;
-			if (empty($original)) {
-				return false;
-			}
+			if (empty($analyzer->analyse_url)) return false;
 			return true;
 		}
 	)]
@@ -154,5 +138,17 @@ final class Rankmath implements PluginConfigInterface
 		$path = $parts['path'] ?? '/';
 		$query = isset($parts['query']) && $parts['query'] !== '' ? ('?' . $parts['query']) : '';
 		$analyzer->analyse_url = $headless . $path . $query;
+	}
+
+
+	/**
+	 * Checks if the given URL is valid (not empty).
+	 * @param string $url The URL to check.
+	 * @return bool Returns true if the URL is valid, false otherwise.
+	 */
+	private function checkUrl(string $url): bool
+	{
+		if (empty($url)) return false;
+		return true;
 	}
 }

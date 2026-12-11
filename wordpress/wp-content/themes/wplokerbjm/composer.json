@@ -4,7 +4,8 @@
     "monolog/monolog": "^3.13",
     "nette/robot-loader": "^4.1.4",
     "php-di/php-di": "^7.1.1",
-    "php-standard-library/php-standard-library": "^6.4.2"
+    "php-standard-library/php-standard-library": "^6.4.2",
+    "spatie/backtrace": "^1.8"
   },
   "require-dev": {
     "brain/monkey": "^2.7.0",
@@ -30,6 +31,7 @@
     ],
     "generate-meta-hooks": "php ./tools/Composer/Scripts/generate-meta-hooks.php",
     "lint:php": "./tools/Composer/Scripts/lint.sh",
-    "test": "./tools/Composer/Scripts/test.sh"
+    "test": "./tools/Composer/Scripts/test.sh",
+    "test:wphooks": "./vendor/bin/phpunit --colors=always --fail-on-skipped --display-notices --display-warnings --display-deprecations tests/WPHookTests/"
   }
 }

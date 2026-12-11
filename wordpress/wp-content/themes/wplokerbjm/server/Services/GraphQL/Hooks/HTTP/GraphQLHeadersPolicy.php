@@ -50,7 +50,7 @@ final class GraphQLHeadersPolicy
              * @see MaxAge::init
              * @see Router::get_response_headers
              */
-            \remove_all_filters('graphql_response_headers_to_send');
+            \remove_all_filters('graphql_response_headers_to_send', \PHP_INT_MAX);
         }
     )]
     public function modifyHeaderGraphQL(array $headers): array
@@ -69,6 +69,7 @@ final class GraphQLHeadersPolicy
 
         $headers['Vary'] = ($headers['Vary'] ?? '') . ', Origin, Authorization';
         $headers['Vary'] = $this->removeDuplicateValues($headers['Vary']);
+        $headers = $this->applyCachePolicy($headers);
 
         //! Preflight ends here.
         if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') return $headers;
@@ -90,22 +91,7 @@ final class GraphQLHeadersPolicy
         return $headers;
     }
 
-    #[Filter(
-        'graphql_send_nocache_headers',
-        11,
-        deferRegister: true,
-        once: true,
-        tag: ['graphql'],
-        registerIf: static function (): bool {
-            return !\is_admin() && \is_user_logged_in();
-        }
-    )]
-    public function disableGraphQLNocacheHeader(): bool
-    {
-        return false;
-    }
-
-    public function applyCachePolicy(array $headers): array
+    private function applyCachePolicy(array $headers): array
     {
         $loggedIn = is_user_logged_in();
         $isDev = SharedUtils::isDevelopment();

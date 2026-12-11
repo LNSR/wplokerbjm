@@ -247,6 +247,8 @@ final class DebugEmissionTest extends WplokerbjmTestCase
             public function __construct()
             {
                 $this->entriesIndexer = new EntriesIndexer();
+                $this->activationInProgress = new \WeakMap();
+                $this->unregistrationInProgress = new \WeakMap();
             }
 
             protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler
@@ -385,6 +387,8 @@ final class DebugEmissionTest extends WplokerbjmTestCase
             public function __construct()
             {
                 $this->entriesIndexer = new EntriesIndexer();
+                $this->activationInProgress = new \WeakMap();
+                $this->unregistrationInProgress = new \WeakMap();
             }
 
             protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler

@@ -29,9 +29,7 @@ class RuntimeInstanceRegistryTest extends WplokerbjmTestCase
 
         self::$deferredGateOpen = false;
 
-        $this->registry = $this->container()->make(WPHooksInstanceRegistry::class, [
-            'queuedHooksCleaner' => $this->queuedHooksCleaner = new QueuedHooksCleaner(),
-        ]);
+        $this->registry = $this->createInstanceRegistry();
     }
 
 

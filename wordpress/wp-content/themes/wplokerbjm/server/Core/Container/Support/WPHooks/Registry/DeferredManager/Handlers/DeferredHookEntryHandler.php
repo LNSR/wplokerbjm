@@ -7,6 +7,7 @@ namespace WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Han
 use WPLokerBJM\Core\Container\Support\WPHooks\Invoker\HookInvoker;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Scheduler\DeferredScheduler;
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\Handlers\{ContainerRegistryHandlerEntry, RuntimeRegistryHandlerEntry};
 use WPLokerBJM\Core\Container\Support\WPHooks\Trait\{HandlerEntryTrait, HandlerEntryUniqueKey};
 use WPLokerBJM\Shared\Utilities\DataObject\AbstractDataObject;
@@ -53,7 +54,10 @@ final class DeferredHookEntryHandler
     public private(set) bool $releasedFromPool = false;
     public static bool $shutdownPhase = false;
     public static bool $shutdownFunctionRegistered = false;
-
+    /** @var WeakReference<static>  */
+    public readonly WeakReference $self;
+    /** @var WeakReference<DeferredScheduler>|null */
+    protected ?WeakReference $schedulerRef = null;
 
     /**
      * @param DeferredHookEntry['hook'] $hook
@@ -92,6 +96,7 @@ final class DeferredHookEntryHandler
         private ?\Closure $onEntryRemovalCallback = null,
         public readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
+        $this->self = WeakReference::create($this);
         if (self::$shutdownFunctionRegistered) return;
         register_shutdown_function(static fn() => self::$shutdownPhase = true);
         self::$shutdownFunctionRegistered = true;
@@ -101,12 +106,23 @@ final class DeferredHookEntryHandler
     {
         if (self::$shutdownPhase) return;
         $this->releaseFromPool();
+        $this->schedulerRef?->get()?->schedulerHookActionCommand('remove');
     }
 
     /** @param DeferredHookEntry['onEntryRemovalCallback'] $callback */
     public function setOnEntryRemovalCallback(\Closure $callback): void
     {
         $this->onEntryRemovalCallback = $callback;
+    }
+
+    /**
+     * Install scheduler reference to tied up its lifecycle with the entry
+     * @param \WeakReference<DeferredScheduler> $schedulerRef
+     * @return void
+     */
+    public function setScheduler(\WeakReference $schedulerRef): void
+    {
+        $this->schedulerRef = $schedulerRef;
     }
 
     /**
