@@ -37,6 +37,7 @@ trait HandlerEntryTrait
             )
             : $value;
     }
+
     /** Cached invoker label in case destroyed */
     public readonly string $invokerLabel;
     public private(set) int $unregistrationFailureCount = 0;
@@ -44,12 +45,16 @@ trait HandlerEntryTrait
     /** @var ?\Closure(static $entry): void */
     public private(set) ?\Closure $onEntryRemoval = null;
     public private(set) bool $releasedFromPool = false;
+    public private(set) bool $isDestroyed = false;
+    /** @var \WeakReference<static> */
+    public readonly \WeakReference $self;
 
     /**
      * Automatically unregister handler when this entry have 0 reference, useful for @see WPHooksInstanceRegistry.
      */
     public function __destruct()
     {
+        $this->isDestroyed = true;
         if (static::$shutdownPhase) return;
         $this->releaseFromPool();
         $cb = $this->handler?->onUnregisterDoCallback ?? null;
@@ -58,6 +63,7 @@ trait HandlerEntryTrait
 
     public function register(): static
     {
+        global $wp_filter;
         $handler = $this->handler;
         if ($this->registered || $handler === null) return $this;
         match ($this->type) {
@@ -65,6 +71,8 @@ trait HandlerEntryTrait
             'filter' => \add_filter($this->hook, $handler, $this->priority, $this->acceptedArgs),
         };
         $this->registered = true;
+        $this->installSentinel($wp_filter[$this->hook]);
+
         try {
             $handler->initOnUnregisterDoCallback();
         } catch (\Throwable $e) {
@@ -150,12 +158,17 @@ trait HandlerEntryTrait
         return ($this->handler?->dispatchDepth ?? 0) >= 1;
     }
 
+    /**
+     * WP Core added param priority since 6.9.0, better for O(1) check
+     * @return bool
+     */
     public function hasCallbackRegisteredOnWordpress(): bool
     {
-        if ($this->handler === null) return false;
-        return match ($this->type) {
-            'action' => \has_action($this->hook, $this->handler, $this->priority),
-            'filter' => \has_filter($this->hook, $this->handler, $this->priority),
+        $handler = $this->handler;
+        if ($handler === null) return $this->registered = false;
+        return $this->registered = match ($this->type) {
+            'action' => \has_action($this->hook, $handler, $this->priority),
+            'filter' => \has_filter($this->hook, $handler, $this->priority),
         };
     }
 
@@ -195,10 +208,92 @@ trait HandlerEntryTrait
         ?LiveUnregistrationResultDTO $result = null,
     ): void {
         $handler = $this->handler;
-        if ($handler === null) {
-            return;
-        }
+        if ($handler === null) return;
 
         $handler->emitLiveUnregistrationDebug($phase, $this->registered, $result);
+    }
+
+    private function installSentinel(\WP_Hook $wpHook): bool
+    {
+        $handler = $this->handler;
+        if ($handler === null || $this->releasedFromPool || $this->isDestroyed) return false;
+        $key = null;
+        $callbacks = &$wpHook->callbacks;
+        if (!\function_exists('_wp_filter_build_unique_id')) {
+            foreach ($callbacks[$this->priority] as $idx => $callback) {
+                if ($callback['function'] === $handler) {
+                    $key = $idx;
+                    break;
+                }
+            }
+        } else {
+            $key = \_wp_filter_build_unique_id($this->hook, $handler, $this->priority);
+        }
+
+        if (!$key) return false;
+
+        if (!isset($callbacks[$this->priority][$key])) return false;
+
+        $callbacks[$this->priority][$key]['wphooks_entry_sentinel'] ??= $this->createSentinel();
+        return true;
+    }
+
+    private function createSentinel()
+    {
+        return new class($this->self, __METHOD__ . '()') {
+            /**
+             * @param \WeakReference<ContainerRegistryHandlerEntry|RuntimeRegistryHandlerEntry> $weakRef
+             */
+            public function __construct(public readonly \WeakReference $weakRef, public readonly string $logLocation) {}
+            public function __destruct()
+            {
+                global $wp_filter;
+                $entry = $this->weakRef->get();
+                if ($entry === null || $entry->releasedFromPool || $entry->isDestroyed || $entry::$shutdownPhase) return;
+                $logLocation = $this->logLocation . '::' . __FUNCTION__ . '()';
+                if (($wp_filter[$entry->hook] ?? null) instanceof \WP_Hook && $entry->hasCallbackRegisteredOnWordpress()) {
+                    $wpHook = $wp_filter[$entry->hook];
+                    /**
+                     * @param ContainerRegistryHandlerEntry|RuntimeRegistryHandlerEntry $entry
+                     */
+                    $cb = $this->closureBindEntry(static function (ContainerRegistryHandlerEntry|RuntimeRegistryHandlerEntry $entry, \WP_Hook $wpHook) use ($logLocation) {
+                        (void) $entry->installSentinel($wpHook);
+                        SharedUtils::isDevelopment() && $entry->logger->debug($logLocation, 'Registry its entry sentinel re-installed for: ' . $entry->invokerLabel, [
+                            'invokerLabel' => $entry->invokerLabel,
+                            'registered' => $entry->registered,
+                            'releasedFromPool' => $entry->releasedFromPool,
+                            'isDestroyed' => $entry->isDestroyed,
+                            'invokerStillAlive' => $entry->handler ? true : false,
+                            'currentHookTimeline' => \current_filter()
+                        ]);
+                    });
+                    // plugin may copy array without sentinel, so we need to install it again
+                    $cb($entry, $wpHook);
+                    return;
+                };
+                $entry->releaseFromPool();
+                SharedUtils::isDevelopment() && $entry->logger->debug($logLocation, 'Released entry from pool for: ' . $entry->invokerLabel, [
+                    'invokerLabel' => $entry->invokerLabel,
+                    'registered' => $entry->registered,
+                    'releasedFromPool' => $entry->releasedFromPool,
+                    'isDestroyed' => $entry->isDestroyed,
+                    'invokerStillAlive' => $entry->handler ? true : false,
+                    'currentHookTimeline' => \current_filter()
+                ]);
+            }
+
+            /**
+             * @template T
+             * @param T $callback 
+             * @return T
+             * @param-closure-this ContainerRegistryHandlerEntry|RuntimeRegistryHandlerEntry $callback 
+             */
+            private function closureBindEntry(\Closure $callback): ?\Closure
+            {
+                $entry = $this->weakRef->get();
+                if (!$entry) return null;
+                return \Closure::bind($callback, null, $entry);
+            }
+        };
     }
 }

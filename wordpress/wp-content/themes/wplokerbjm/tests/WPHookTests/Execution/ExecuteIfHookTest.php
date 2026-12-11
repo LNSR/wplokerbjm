@@ -70,7 +70,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('condition_action', 'hello');
@@ -90,7 +90,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertNotNull($this->findRegisteredHook('action', 'condition_action'));
@@ -113,7 +113,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         // Deferred: not registered during initialize()...
@@ -142,7 +142,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $result = apply_filters('condition_filter', 'keepme');
@@ -162,7 +162,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('condition_nonbool', 'hello');
@@ -185,7 +185,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('condition_once_gate_error', 'first');
@@ -232,7 +232,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('bind_target_action', 'scoped');
@@ -259,7 +259,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertNotNull($this->findRegisteredHook('action', 'register_if_bound'));
@@ -283,7 +283,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $deferredRegistry = $this->createRegistry($deferred, $this->container);
+        $deferredRegistry = $this->createContainerRegistry($deferred, $this->container);
         $deferredRegistry->initialize();
         $deferredRegistry->activateDeferredByHook('register_if_deferred_bound');
 
@@ -349,7 +349,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
         
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('plan_action', 'via-plan');
@@ -377,7 +377,7 @@ class ExecuteIfHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('plan_bad', 'hello');

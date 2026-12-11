@@ -98,7 +98,7 @@ class InheritedHookTest extends WplokerbjmTestCase
         // Only the three inheritance fixtures exist in the container — the
         // registry registers them and skips everything else.
         $targetResolver = new ContainerRegistryHookTargetResolver();
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('parent_hook', 'ping');

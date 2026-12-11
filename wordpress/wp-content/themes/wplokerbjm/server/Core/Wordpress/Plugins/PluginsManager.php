@@ -74,12 +74,15 @@ interface PluginConfigInterface
    ========================================================================== */
 class PluginsManager
 {
+    /**
+     * @var PluginList[]
+     */
     public const array MUST_HAVE_PLUGINS = [
-        PluginList::LiteSpeed->value,
-        PluginList::WpGraphql->value,
-        PluginList::RankMath->value,
-        PluginList::MetaBoxLite->value,
-        PluginList::MetaBox->value,
+        PluginList::LiteSpeed,
+        PluginList::WpGraphql,
+        PluginList::RankMath,
+        PluginList::MetaBoxLite,
+        PluginList::MetaBox,
     ];
 
     /**
@@ -103,9 +106,7 @@ class PluginsManager
             try {
                 return $result;
             } finally {
-                if ($result) {
-                    $registry->unregisterByCallable([__CLASS__, 'boot']);
-                }
+                if ($result) $registry->unregisterByCallable([__CLASS__, 'boot']);
             }
         },
     )]
@@ -158,17 +159,22 @@ class PluginsManager
             return \is_admin() && ($pagenow === 'plugins.php' ?? false);
         },
         executeIf: static function (string $pluginFile, array $actions, WPHooksContainerRegistry $registry): bool {
-            /** @var array<static::MUST_HAVE_PLUGINS, bool> $plugins */
-            static $plugins = (static fn() => \array_fill_keys(\array_values(static::MUST_HAVE_PLUGINS), false))();
-            $match = \in_array($pluginFile, static::MUST_HAVE_PLUGINS, true);
+            static $plugins = (static function () {
+                $plugins = [];
+                foreach (self::MUST_HAVE_PLUGINS as $plugin) {
+                    if (!$plugin->isActive()) continue;
+                    $plugins[$plugin->value] = false;
+                }
+                return $plugins;
+            })();
+
+            $match = isset($plugins[$pluginFile]);
 
             try {
-                if ($match) $plugins[$pluginFile] = $match;
+                if ($match) $plugins[$pluginFile] = true;
                 return $match && isset($actions['deactivate']);
             } finally {
-                if (!\in_array(false, $plugins, true)) {
-                    $registry->unregisterByCallable([__CLASS__, 'lockPluginActionLinks']);
-                }
+                if (!\in_array(false, $plugins, true)) $registry->unregisterByCallable([__CLASS__, 'lockPluginActionLinks']);
             }
         }
     )]
@@ -271,12 +277,12 @@ class PluginsManager
     private ?ModuleHookMetadata $pluginEnvironmentCheck {
         get {
             return $this->pluginEnvironmentCheck ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
-                /**
-                 * Temporarily disable specific plugins if in development environment.
-                 */
                 #[Filter('option_active_plugins', 0, once: true, registerIf: static function (): bool {
                     return SharedUtils::isDevelopment();
                 })]
+                /**
+                 * Temporarily disable specific plugins if in development environment.
+                 */
                 public function disablePluginsForDevImpl(array $plugins): array
                 {
                     $pluginsToDisable = [
@@ -286,12 +292,12 @@ class PluginsManager
                     return $this->filteredPlugins($plugins, $pluginsToDisable);
                 }
 
-                /**
-                 * Temporarily disable specific plugins if simulating production environment on local machine.
-                 */
                 #[Filter('option_active_plugins', 0, once: true, registerIf: static function (): bool {
                     return !SharedUtils::isDevelopment() && SharedUtils::isLocalhost();
                 })]
+                /**
+                 * Temporarily disable specific plugins if simulating production environment on local machine.
+                 */
                 public function disablePluginsforSimulatedProdImpl(array $plugins): array
                 {
                     $pluginsToDisable = [
@@ -300,9 +306,6 @@ class PluginsManager
                     return $this->filteredPlugins($plugins, $pluginsToDisable);
                 }
 
-                /**
-                 * Force active plugins for production
-                 */
                 #[Filter(
                     'option_active_plugins',
                     1,
@@ -311,11 +314,14 @@ class PluginsManager
                         return !SharedUtils::isDevelopment();
                     }
                 )]
+                /**
+                 * Force active plugins for production
+                 */
                 public function forceActivePlugin(array $plugins): array
                 {
                     foreach (PluginsManager::MUST_HAVE_PLUGINS as $plugin) {
-                        if (!in_array($plugin, $plugins)) {
-                            array_push($plugins, $plugin);
+                        if (!in_array($plugin->value, $plugins)) {
+                            array_push($plugins, $plugin->value);
                         }
                     }
                     return $plugins;

@@ -9,7 +9,7 @@ use Spatie\Backtrace\Frame;
 use ReflectionClass;
 use ReflectionFunction;
 use ReflectionProperty;
-use WPLokerBJM\Core\Container\Support\WPHooks\Debug\DeferredActivationSource;
+use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{DeferredActivationSource, DeferredDebugPhase};
 use WPLokerBJM\Core\Container\Support\WPHooks\Indexers\EntriesIndexer;
 use WPLokerBJM\Core\Container\Support\WPHooks\Logger\{HookLoggerInterface, NullHookLogger};
 use Psr\Container\ContainerInterface;
@@ -58,66 +58,17 @@ class ContainerRegistryDeferredHookManager
         private readonly HookLoggerInterface $logger = new NullHookLogger()
     ) {
         $this->self = WeakReference::create($this);
+        $this->schedulerEntries = new \WeakMap();
+        $this->activationInProgress = new \WeakMap();
+        $this->unregistrationInProgress = new \WeakMap();
     }
-
-    private ?\Closure $entryRemovalCommand = null {
-        get {
-            if ($this->entryRemovalCommand !== null) return $this->entryRemovalCommand;
-            $logger = $this->logger;
-            $selfRef = $this->self;
-            return $this->entryRemovalCommand = static function (DeferredHookEntryHandler $entry) use ($selfRef, $logger): void {
-                SharedUtils::isDevelopment() && $logger->debug(__METHOD__, 'Removing deferred entry its indexes for: ' . $entry->handler->label);
-                $self = $selfRef->get();
-                if ($self === null) return;
-                $self->entriesIndexer->removeIndexes($entry);
-                unset($self->deferredHandlers[$entry->toUniqueKey()]);
-            };
-        }
-    }
-
-    protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler
-    {
-        return $this->deferredHandlers[$key] ?? null;
-    }
-
-    protected function deferredPut(string $key, DeferredHookEntryHandler $entry, ?object $owner = null): void
-    {
-        $this->deferredHandlers[$key] = $entry;
-    }
-
-    protected function deferredRemove(string $key, ?object $owner = null): void
-    {
-        $entry = $this->deferredHandlers[$key] ?? null;
-        if ($entry !== null) {
-            $entry->releaseFromPool();
-        }
-
-        unset($this->deferredHandlers[$key]);
-    }
-
-    protected function deferredCount(?object $owner = null): int
-    {
-        return \count($this->deferredHandlers);
-    }
-
-    protected function deferredEntries(?object $owner = null): array
-    {
-        return $this->deferredHandlers;
-    }
-
-    protected function afterDeferredAdded(DeferredHookEntryHandler $entry): void
-    {
-        $entriesIndexer = $this->entriesIndexer;
-        $entriesIndexer->setIndexes($entry);
-        $entry->setOnEntryRemovalCallback($this->entryRemovalCommand);
-    }
-
     public function releaseAllBookkeeping(): void
     {
         if (empty($this->deferredHandlers)) return;
         foreach ($this->deferredHandlers as $entry) {
             $entry->releaseFromPool();
         }
+        $this->schedulerEntries = new \WeakMap();
         $this->deferredHandlers = [];
     }
 
@@ -212,22 +163,22 @@ class ContainerRegistryDeferredHookManager
         }
 
         $keys = [];
-
+        $snapshotHandlers = $this->deferredHandlers;
+        $snapshotByTag = $this->entriesIndexer->byTag;
         foreach ($tags as $tag) {
-            $entries = $this->entriesIndexer->byTag[$tag] ?? [];
-            foreach ($entries as $key) {
-                $entry = $this->deferredHandlers[$key] ?? null;
-                if (! isset($entry)) {
+            $entries = \array_intersect_key($snapshotHandlers, $snapshotByTag[$tag] ?? []);
+            foreach ($entries as $key => $entry) {
+                if ($entry->releasedFromPool || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                     continue;
                 }
                 if (\array_intersect($tags, $entry->tags) !== []) {
-                    $keys[] = $key;
+                    $keys[$key] = true;
                 }
             }
         }
 
         return $this->activateMatchingDeferredEntries(
-            $keys,
+            \array_keys($keys),
             $activateEntry,
             DeferredActivationSource::Manual,
         );
@@ -248,21 +199,22 @@ class ContainerRegistryDeferredHookManager
     {
         HookPattern::assertValid($pattern);
         $hooks = $this->entriesIndexer->byHook;
+        $snapshotHandlers = $this->deferredHandlers;
         $keys = [];
         foreach ($hooks as $hook) {
             foreach ($hook as $key) {
-                $entry = $this->deferredHandlers[$key] ?? null;
-                if ($entry === null) {
+                $entry = $snapshotHandlers[$key] ?? null;
+                if (!$entry || $entry->releasedFromPool || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                     continue;
                 }
                 if (HookPattern::matches($entry->hook, $pattern)) {
-                    $keys[] = $key;
+                    $keys[$key] = true;
                 }
             }
         }
 
         return $this->activateMatchingDeferredEntries(
-            $keys,
+            \array_keys($keys),
             $activateEntry,
             DeferredActivationSource::Manual,
         );
@@ -286,12 +238,13 @@ class ContainerRegistryDeferredHookManager
         }
         HookPattern::assertValidAll($patterns);
         $entries = $this->entriesIndexer->byTag;
-        // Deduplicate: one entry may live in several matching tag buckets.
+        $snapshotHandlers = $this->deferredHandlers;
         $keys = [];
-        foreach ($entries as $value) {
+        foreach ($entries as $tag => $value) {
+            $value = \array_intersect($value, array_keys($snapshotHandlers));
             foreach ($value as $uniqueKey) {
-                $entry = $this->deferredHandlers[$uniqueKey] ?? null;
-                if ($entry === null) {
+                $entry = $snapshotHandlers[$uniqueKey];
+                if (!$entry || $entry->releasedFromPool || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                     continue;
                 }
                 if (HookPattern::matchesAny($entry->tags, $patterns)) {
@@ -316,16 +269,21 @@ class ContainerRegistryDeferredHookManager
     public function unregisterDeferredByCallable(callable|string|array $target): int
     {
         $keyCallable = $this->entriesIndexer->getCallable($this->resolverTarget->resolve($target));
-        $entries = $this->entriesIndexer->byCallable[$keyCallable] ?? [];
-        $count = 0;
-        foreach ($entries as $key) {
-            if (!isset($this->deferredHandlers[$key])) {
+        $keys = $this->entriesIndexer->byCallable[$keyCallable] ?? [];
+        $snapshotHandlers = $this->deferredHandlers;
+        $entries = [];
+        foreach ($keys as $key) {
+            $entry = $snapshotHandlers[$key] ?? null;
+            if ($entry === null || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                 continue;
             }
-            $this->deferredRemove($key);
-            $count++;
+            $entries[] = $entry;
         }
-        return $count;
+
+        return $this->unregisterMatchingDeferredEntries(
+            $entries,
+            null
+        );
     }
 
     /**
@@ -335,16 +293,20 @@ class ContainerRegistryDeferredHookManager
      */
     public function unregisterDeferredByHook(string $hook): int
     {
-        $entries = $this->entriesIndexer->byHook[$hook] ?? [];
-        $count = 0;
-        foreach ($entries as $key) {
-            if (!isset($this->deferredHandlers[$key])) {
+        $keys = $this->entriesIndexer->byHook[$hook] ?? [];
+        $snapshotHandlers = $this->deferredHandlers;
+        $entries = [];
+        foreach ($keys as $key) {
+            $entry = $snapshotHandlers[$key] ?? null;
+            if ($entry === null || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                 continue;
             }
-            $this->deferredRemove($key);
-            $count++;
+            $entries[] = $entry;
         }
-        return $count;
+        return $this->unregisterMatchingDeferredEntries(
+            $entries,
+            null
+        );
     }
 
     /**
@@ -354,16 +316,21 @@ class ContainerRegistryDeferredHookManager
      */
     public function unregisterDeferredByClass(string $class): int
     {
-        $entries = $this->entriesIndexer->byClass[$class] ?? [];
-        $count = 0;
-        foreach ($entries as $key) {
-            if (!isset($this->deferredHandlers[$key])) {
+        $keys = $this->entriesIndexer->byClass[$class] ?? [];
+        $snapshotHandlers = $this->deferredHandlers;
+        $entries = [];
+        foreach ($keys as $key) {
+            $entry = $snapshotHandlers[$key] ?? null;
+            if ($entry === null || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                 continue;
             }
-            $this->deferredRemove($key);
-            $count++;
+            $entries[] = $entry;
         }
-        return $count;
+
+        return $this->unregisterMatchingDeferredEntries(
+            $entries,
+            null
+        );
     }
 
     /**
@@ -377,20 +344,24 @@ class ContainerRegistryDeferredHookManager
      */
     public function unregisterDeferredByNamespace(string $namespace): int
     {
-        $entries = $this->entriesIndexer->byNamespace[$namespace] ?? [];
-        $count = 0;
-        foreach ($entries as $key) {
-            $handler = $this->deferredHandlers[$key] ?? null;
-            if ($handler === null) {
+        $keys = $this->entriesIndexer->byNamespace[$namespace] ?? [];
+        $snapshotHandlers = $this->deferredHandlers;
+        $entries = [];
+        foreach ($keys as $key) {
+            $entry = $snapshotHandlers[$key] ?? null;
+            if ($entry === null || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                 continue;
             }
-            if (!$handler->key->isWithinNamespace($namespace)) {
+            if (!$entry->key->isWithinNamespace($namespace)) {
                 continue;
             }
-            $this->deferredRemove($key);
-            $count++;
+            $entries[] = $entry;
         }
-        return $count;
+
+        return $this->unregisterMatchingDeferredEntries(
+            $entries,
+            null
+        );
     }
 
     /**
@@ -405,23 +376,25 @@ class ContainerRegistryDeferredHookManager
         if ($tags === []) {
             return 0;
         }
-        $count = 0;
+        $keysTag = $this->entriesIndexer->byTag ?? [];
+        $snapshotHandlers = $this->deferredHandlers;
+        $entries = [];
         foreach ($tags as $tag) {
-            $entries = $this->entriesIndexer->byTag[$tag] ?? [];
-            if (empty($entries)) {
-                continue;
-            }
-
-            foreach ($entries as $key) {
-                $entry = $this->deferredHandlers[$key] ?? null;
-                if ($entry === null) {
+            if (empty($keysTag[$tag])) continue;
+            $keys = \array_intersect($keysTag[$tag], \array_keys($snapshotHandlers));
+            if (empty($keys)) continue;
+            foreach ($keys as $key) {
+                $entry = $snapshotHandlers[$key] ?? null;
+                if ($entry === null || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
                     continue;
                 }
-                $this->deferredRemove($key);
-                $count++;
+                $entries[] = $entry;
             }
         }
-        return $count;
+        return $this->unregisterMatchingDeferredEntries(
+            $entries,
+            null
+        );
     }
 
     /**
@@ -434,19 +407,23 @@ class ContainerRegistryDeferredHookManager
     public function unregisterDeferredByHookPattern(string $pattern): int
     {
         HookPattern::assertValid($pattern);
-        $hooks = $this->entriesIndexer->byHook ?? [];
-        $count = 0;
-        foreach ($hooks as $hook) {
+        $keys = $this->entriesIndexer->byHook ?? [];
+        $snapshotHandlers = $this->deferredHandlers;
+        $entries = [];
+        foreach ($keys as $hook) {
             foreach ($hook as $key) {
-                $entry = $this->deferredHandlers[$key] ?? null;
-                if (!($entry instanceof DeferredHookEntryHandler)) continue;
-                if (HookPattern::matches($entry->hook, $pattern)) {
-                    $this->deferredRemove($key);
-                    $count++;
+                $entry = $snapshotHandlers[$key] ?? null;
+                if ($entry === null || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
+                    continue;
                 }
+                if (!HookPattern::matches($entry->hook, $pattern)) continue;
+                $entries[] = $entry;
             }
         }
-        return $count;
+        return $this->unregisterMatchingDeferredEntries(
+            $entries,
+            null
+        );
     }
 
     /**
@@ -464,18 +441,100 @@ class ContainerRegistryDeferredHookManager
         }
         HookPattern::assertValidAll($patterns);
         $count = 0;
-        $tags = $this->entriesIndexer->byTag ?? [];
-        foreach ($tags as $keys) {
+        $keystag = $this->entriesIndexer->byTag ?? [];
+        $snapshotHandlers = $this->deferredHandlers;
+        $entries = [];
+        foreach ($keystag as $tag => $keystag) {
+            $keys = \array_intersect($keystag, \array_keys($snapshotHandlers));
+            if (empty($keys)) continue;
             foreach ($keys as $key) {
-                $entry = $this->deferredHandlers[$key] ?? null;
-                if (!($entry instanceof DeferredHookEntryHandler)) continue;
-                if (HookPattern::matchesAny($entry->tags, $patterns)) {
-                    $this->deferredRemove($key);
-                    $count++;
+                $entry = $snapshotHandlers[$key] ?? null;
+                if ($entry === null || ($this->activationInProgress[$entry] ?? 0) > 0 || ($this->unregistrationInProgress[$entry] ?? 0) > 0) {
+                    continue;
                 }
+                if (!HookPattern::matchesAny($entry->tags, $patterns)) continue;
+                $entries[] = $entry;
             }
         }
-        return $count;
+        return $this->unregisterMatchingDeferredEntries(
+            $entries,
+            null
+        );
+    }
+
+    /**
+     * @param string|\Closure|null $deferRegisterUntilHook Optional pre-forked trigger closure/name; falls back to the registration value.
+     */
+    public function deferRegistration(
+        HookRegistration $registration,
+        DeferredHookEntryHandler $entry,
+        callable $activateEntry,
+        string|\Closure|null $deferRegisterUntilHook = null,
+    ): void {
+        $triggerHook = $deferRegisterUntilHook ?? $registration->deferRegisterUntilHook;
+        if ($triggerHook instanceof \Closure) {
+            $triggerHook = $this->planProvider->resolveHookName(
+                $triggerHook,
+                $registration->deferRegisterUntilHookParams,
+                $entry->handler->label,
+                $registration->class
+            );
+        }
+        $this->addDeferred($entry);
+        if (empty($triggerHook)) return;
+        $this->scheduleDeferredActivation($triggerHook, $entry->toUniqueKey(), $activateEntry);
+    }
+
+
+    protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler
+    {
+        return $this->deferredHandlers[$key] ?? null;
+    }
+
+    protected function deferredPut(string $key, DeferredHookEntryHandler $entry, ?object $owner = null): void
+    {
+        $this->deferredHandlers[$key] = $entry;
+    }
+
+    protected function deferredRemove(string $key, ?object $owner = null): void
+    {
+        $entry = $this->deferredHandlers[$key] ?? null;
+        if ($entry === null) return;
+        $entry->releaseFromPool();
+    }
+
+    protected function deferredCount(?object $owner = null): int
+    {
+        return \count($this->deferredHandlers);
+    }
+
+    protected function deferredEntries(?object $owner = null): array
+    {
+        return $this->deferredHandlers;
+    }
+
+    protected function afterDeferredAdded(DeferredHookEntryHandler $entry): void
+    {
+        $entriesIndexer = $this->entriesIndexer;
+        $entriesIndexer->setIndexes($entry);
+        $entry->setOnEntryRemovalCallback($this->entryRemovalCommand);
+    }
+
+
+    private ?\Closure $entryRemovalCommand = null {
+        get {
+            if ($this->entryRemovalCommand !== null) return $this->entryRemovalCommand;
+            $logger = $this->logger;
+            $selfRef = $this->self;
+            return $this->entryRemovalCommand = static function (DeferredHookEntryHandler $entry) use ($selfRef, $logger): void {
+                SharedUtils::isDevelopment() && $logger->debug(__METHOD__, 'Removing deferred entry its indexes for: ' . $entry->handler->label);
+                $self = $selfRef->get();
+                if ($self === null) return;
+                $self->entriesIndexer->removeIndexes($entry);
+                unset($self->deferredHandlers[$entry->toUniqueKey()]);
+                $self->checkSchedulers();
+            };
+        }
     }
 
     /**
@@ -497,53 +556,19 @@ class ContainerRegistryDeferredHookManager
             $this->activateMatchingDeferredEntries([$key], $activateEntry, DeferredActivationSource::SchedulerImmediate);
             return;
         }
-
-        new DeferredScheduler(
+        $entryRef = $this->deferredGet($key)->self;
+        $scheduler = new DeferredScheduler(
             logger: $this->logger,
             triggerHook: $triggerHook,
-            entry: WeakReference::create($this->deferredGet($key)),
+            entry: $entryRef,
             activationCommand: $this->activationCommand,
             activateEntry: $activateEntry,
             onEntryRemoval: $this->entryRemovalCommand,
         );
+
+        $this->schedulerEntries[$scheduler] = $entryRef;
     }
 
-    /**
-     * @param string|\Closure|null $deferRegisterUntilHook Optional pre-forked trigger closure/name; falls back to the registration value.
-     */
-    public function deferRegistration(
-        HookRegistration $registration,
-        DeferredHookEntryHandler $entry,
-        callable $activateEntry,
-        string|\Closure|null $deferRegisterUntilHook = null,
-    ): void {
-        $triggerHook = $deferRegisterUntilHook ?? $registration->deferRegisterUntilHook;
-        if ($triggerHook instanceof \Closure) {
-            try {
-                $triggerHook = $this->planProvider->resolveHookName(
-                    $triggerHook,
-                    $registration->deferRegisterUntilHookParams,
-                    $entry->handler->label,
-                    $registration->class
-                );
-            } catch (\RuntimeException $e) {
-                $this->logger->error(
-                    __METHOD__,
-                    'Skipping hook for: ' . $entry->handler->label,
-                    [
-                        'message' => $e->getMessage(),
-                        'trace'   => $e->getTraceAsString(),
-                        'file' => $e->getFile(),
-                        'line' => $e->getLine(),
-                        'code' => $e->getCode(),
-                    ]
-                );
-            }
-        }
-        $this->addDeferred($entry);
-        if ($triggerHook === null) return;
-        $this->scheduleDeferredActivation($triggerHook, $entry->toUniqueKey(), $activateEntry);
-    }
 
     /**
      * Re-evaluate the registerIf registration gate when activating a deferred hook.
@@ -577,7 +602,7 @@ class ContainerRegistryDeferredHookManager
         }
 
         if (!$allowed) {
-            $this->logger->info(
+            SharedUtils::isDevelopment() && $this->logger->info(
                 __METHOD__,
                 'Skipping deferred hook activation: ' . $data->handler->label .  ' — registerIf gate returned false.'
             );

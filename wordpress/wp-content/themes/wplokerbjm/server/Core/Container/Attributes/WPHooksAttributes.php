@@ -146,6 +146,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\WPHooksScanner;
  *   registration. Keep them deterministic.
  *
  * Required PHP: >= 8.5.
+ * Required Wordpress: >= 7.0.
  *
  * ! Recommended to boot from the MU-Plugin so scanning happens before any
  * ! plugin registers its own hooks.
@@ -239,7 +240,7 @@ abstract class BaseHookAttribute
      *   container-resolvable, have owner(`?self`) or has a default).
      * * A non-bool result is treated as `false`.
      * ! A `false` gate is silent apart from a warning log — the hook simply does not exist.
-     * ! Removing deferred registration during this gate evaluation won't cancel registration transition to active when succeed.
+     * ! Removing same deferred registration during this gate evaluation won't cancel `registerIf` success transition to active.
      * * Keep side effect predictable and minimal, side effect for its own hook registration management it's intended.
      * 
      * @param (\Closure(TParams...): array)|array $tag Tag(s) used by the
@@ -306,7 +307,7 @@ abstract class BaseHookAttribute
      * * If registered on hook `shutdown`, it's noop, registry internally guard using this condition.
      * ! The instance registry binds the cleanup to the invoker/entry, not the owner:
      * ! if the owner dies first the chain event command cleanup still runs from the registry entry @see HandlerEntryTrait::__destruct or @see ModuleHookMetadata::__destruct.
-     * ! Some 3rd party plugins that touch global `$wp_filter` potentially could retain refcount of invoker, manual remove_all_*() won't guarantee OnUnregisterDo could run deterministically.
+     * ! Some 3rd party plugins that touch global `$wp_filter` could increase refcount of invoker and WP_Hook object simultenously, manual remove_all_*() won't guarantee OnUnregisterDo could run deterministically(really rare cases), so prefer explicit api removal from corresponding registry path.
      * 
      * @param (\Closure(DeferredRegistrationInfoDTO|TParams...): void)|null $debugDeferredRegistration
      *   Observability probe for the deferred-pool lifecycle. Invoked with {@see DeferredRegistrationInfoDTO}

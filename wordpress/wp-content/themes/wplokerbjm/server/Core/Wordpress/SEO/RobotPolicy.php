@@ -23,7 +23,6 @@ class RobotPolicy
     #[Filter('rank_math/frontend/robots', 11, tag: ['rank_math'], deferRegister: true, once: true)]
     public function onPostTypeArchive(array $robots): array
     {
-        $robots = $this->robotService->applyNoIndex($robots);
-        return $robots;
+        return $this->robotService->applyNoIndex($robots);
     }
 }

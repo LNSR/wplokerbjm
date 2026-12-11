@@ -25,9 +25,7 @@ final class Litespeed implements PluginConfigInterface
         return PluginList::LiteSpeed->isActive();
     }
 
-    #[Action('plugins_loaded', once: true, registerIf: static function () {
-        return self::isActive();
-    })]
+    #[Action('litespeed_init', once: true)]
     public function boot(): void
     {
         \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_TAGS, ['litespeed']);
@@ -89,7 +87,7 @@ final class Litespeed implements PluginConfigInterface
             $path = $file->getRealPath();
             if (str_contains($path, 'robotloader')) continue;
 
-            Logger::info('Deleting item: ', $path);
+            SharedUtils::isDevelopment() && Logger::info('Deleting item: ', $path);
 
             $file->isDir() && !$file->isLink() ? @rmdir($path) : @unlink($path);
         }

@@ -2,8 +2,9 @@
 
 namespace WPLokerBJM\Core\Container;
 
+use Psr\Container\ContainerInterface;
 use WPLokerBJM\Core\Container\Attributes\Action;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksContainerRegistry;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
 use WPLokerBJM\Shared\Log\Logger;
 use WPLokerBJM\Shared\Utilities\SharedUtils;
 
@@ -27,9 +28,7 @@ class Init
 {
     private bool $initialized = false;
 
-    public function __construct(
-        private readonly WPHooksContainerRegistry $registry,
-    ) {}
+    public function __construct(private ContainerInterface $container) {}
 
     public function __destruct()
     {
@@ -49,11 +48,9 @@ class Init
      */
     public function initialize(): void
     {
-        if ($this->initialized) {
-            return; // prevent double registration of hooks
-        }
+        if ($this->initialized) return;
 
-        $this->registry->initialize();
+        $this->container->get(WPHooksContainerRegistry::class)->initialize();
         $this->initialized = true;
     }
 }

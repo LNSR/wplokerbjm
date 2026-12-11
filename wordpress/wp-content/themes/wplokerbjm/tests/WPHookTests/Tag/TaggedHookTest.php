@@ -52,7 +52,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -73,7 +73,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -111,7 +111,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -145,7 +145,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -173,7 +173,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -216,7 +216,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -236,7 +236,7 @@ class TaggedHookTest extends WplokerbjmTestCase
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
         // String form.
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -250,7 +250,7 @@ class TaggedHookTest extends WplokerbjmTestCase
 
         // Array form — identical behavior.
         ExecuteIfActionService::reset();
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -267,7 +267,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -305,7 +305,7 @@ class TaggedHookTest extends WplokerbjmTestCase
         // but the condition gate still suppresses every fire.
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -327,7 +327,7 @@ class TaggedHookTest extends WplokerbjmTestCase
 
         // Condition true: fires normally after tag activation.
         ExecuteIfActionService::reset();
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',
@@ -350,7 +350,7 @@ class TaggedHookTest extends WplokerbjmTestCase
     {
         $resolver = new ContainerRegistryHookTargetResolver();
         $planProvider = new WPHookPlanProvider($this->container());
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 ExecuteIfActionService::class,
                 'onExecuteIfAction',

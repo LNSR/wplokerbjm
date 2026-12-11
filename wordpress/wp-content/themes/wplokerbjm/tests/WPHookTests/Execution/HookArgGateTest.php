@@ -40,9 +40,9 @@ class HookArgGateTest extends WplokerbjmTestCase
         HookArgSearchService::reset();
     }
 
-    private function createRegistryWith(array $registrations): WPHooksContainerRegistry
+    private function createContainerRegistryWith(array $registrations): WPHooksContainerRegistry
     {
-        return $this->createRegistry($registrations, $this->container);
+        return $this->createContainerRegistry($registrations, $this->container);
     }
 
     public function testHookArgsInjectedByNameFiresOnInspection(): void
@@ -65,7 +65,7 @@ class HookArgGateTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistryWith($registrations);
+        $registry = $this->createContainerRegistryWith($registrations);
         $registry->initialize();
 
         // Args map: onSearch('lowongan', 'extra') → $search='lowongan', $extra='extra'.
@@ -90,7 +90,7 @@ class HookArgGateTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistryWith($registrations);
+        $registry = $this->createContainerRegistryWith($registrations);
         $registry->initialize();
 
         do_action('hook_arg_gate_skip', 'other', 'extra');
@@ -115,7 +115,7 @@ class HookArgGateTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistryWith($registrations);
+        $registry = $this->createContainerRegistryWith($registrations);
         $registry->initialize();
 
         do_action('hook_arg_gate_container', 'lowongan', 'extra');
@@ -142,7 +142,7 @@ class HookArgGateTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistryWith($registrations);
+        $registry = $this->createContainerRegistryWith($registrations);
         $registry->initialize();
 
         do_action('hook_arg_gate_guard', 'lowongan');

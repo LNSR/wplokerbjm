@@ -35,7 +35,7 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
 {
     public function testContainerDeferredUnregisterByHookRemovesSchedulerAndIndexes(): void
     {
-        $registry = $this->createRegistry([$this->deferredRegistration()]);
+        $registry = $this->createContainerRegistry([$this->deferredRegistration()]);
         $registry->initialize();
 
         $manager = $this->privateValue($registry, 'containerRegistryDeferredHookManager');
@@ -58,7 +58,7 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
 
     public function testContainerDeferredUnregisterByTagsRemovesSchedulerAndIndexes(): void
     {
-        $registry = $this->createRegistry([$this->deferredRegistration()]);
+        $registry = $this->createContainerRegistry([$this->deferredRegistration()]);
         $registry->initialize();
 
         $manager = $this->privateValue($registry, 'containerRegistryDeferredHookManager');
@@ -73,7 +73,7 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
 
     public function testContainerDeferredUnregisterByCallableRemovesSchedulerAndIndexes(): void
     {
-        $registry = $this->createRegistry([$this->deferredRegistration()]);
+        $registry = $this->createContainerRegistry([$this->deferredRegistration()]);
         $registry->initialize();
 
         $manager = $this->privateValue($registry, 'containerRegistryDeferredHookManager');
@@ -203,7 +203,7 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
     public function testContainerThirdPartySchedulerRemovalLogsWarning(): void
     {
         $logger = new InMemoryHookLogger();
-        $registry = $this->createRegistry([$this->deferredRegistration()], null, $logger);
+        $registry = $this->createContainerRegistry([$this->deferredRegistration()], null, $logger);
         $registry->initialize();
 
         $callback = $this->schedulerCallback('release_trigger');
@@ -251,7 +251,7 @@ final class DeferredReleaseCleanupTest extends WplokerbjmTestCase
     public function testFormalContainerReleaseDoesNotWarnAboutThirdPartyRemoval(): void
     {
         $logger = new InMemoryHookLogger();
-        $registry = $this->createRegistry([$this->deferredRegistration()], null, $logger);
+        $registry = $this->createContainerRegistry([$this->deferredRegistration()], null, $logger);
         $registry->initialize();
 
         $registry->unregisterDeferredByHook('release_destination');

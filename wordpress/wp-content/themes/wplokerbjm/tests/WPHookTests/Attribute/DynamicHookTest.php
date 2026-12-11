@@ -56,7 +56,7 @@ class DynamicHookTest extends WplokerbjmTestCase
             return 'dynamic_action';
         };
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(DynamicHookService::class, 'onDynamicAction', $hook),
         ], $this->container);
         $registry->initialize();
@@ -72,7 +72,7 @@ class DynamicHookTest extends WplokerbjmTestCase
     public function testStringHookIsUnchanged(): void
     {
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(DynamicHookService::class, 'onDynamicAction', 'plain_string_action'),
         ], $this->container);
         $registry->initialize();
@@ -88,7 +88,7 @@ class DynamicHookTest extends WplokerbjmTestCase
     {
         $hook = static fn (): int => 42;
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(DynamicHookService::class, 'onDynamicAction', $hook),
         ], $this->container);
         $registry->initialize();
@@ -106,7 +106,7 @@ class DynamicHookTest extends WplokerbjmTestCase
             return 'never_registered';
         };
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(DynamicHookService::class, 'onDynamicAction', $hook),
         ], $this->container);
         $registry->initialize();
@@ -124,7 +124,7 @@ class DynamicHookTest extends WplokerbjmTestCase
             return $service !== null;
         };
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(
                 DynamicHookService::class,
                 'onDynamicAction',
@@ -145,7 +145,7 @@ class DynamicHookTest extends WplokerbjmTestCase
     {
         $hook = static fn (): string => 'dynamic_deferred';
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(DynamicHookService::class, 'onDynamicAction', $hook, deferRegister: true),
         ], $this->container);
         $registry->initialize();
@@ -186,7 +186,7 @@ class DynamicHookTest extends WplokerbjmTestCase
     {
         $hook = static fn (): string => DynamicHookService::class . '_boot';
 
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->action(DynamicHookService::class, 'onDynamicAction', $hook),
         ], $this->container);
         $registry->initialize();

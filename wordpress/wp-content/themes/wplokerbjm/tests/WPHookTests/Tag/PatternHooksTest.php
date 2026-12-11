@@ -52,7 +52,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'other_hook', deferRegister: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertNull($this->findRegisteredHook('action', 'mail_welcome'));
@@ -78,7 +78,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'c_hook', tags: ['other'], deferRegister: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $activated = $registry->activateDeferredByTagPattern(['email_*', 'digest_*']);
@@ -100,7 +100,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'keep_hook'),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertNotNull($this->findRegisteredHook('action', 'mail_a'));
@@ -124,7 +124,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'mail_b', deferRegister: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $registry->unregisterDeferredByHookPattern('mail_*');
@@ -148,7 +148,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'c_hook', tags: ['other']),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $registry->unregisterByTagPattern(['email_*']);
@@ -169,7 +169,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'b_hook', tags: ['digest_daily'], deferRegister: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $registry->unregisterDeferredByTagPattern(['email_*']);
@@ -203,7 +203,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'b_hook', tags: ['shared'], deferRegister: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $registry->unregisterDeferredByTagPattern(['email_*']);
@@ -232,7 +232,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'multi_hook', tags: ['email_alerts', 'digest_daily'], deferRegister: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertSame(
@@ -253,7 +253,7 @@ class PatternHooksTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'a_hook', tags: ['email_alerts'], deferRegister: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertSame(0, $registry->activateDeferredByTagPattern([]));
@@ -266,7 +266,7 @@ class PatternHooksTest extends WplokerbjmTestCase
 
     public function testInvalidPatternsAreRejected(): void
     {
-        $registry = $this->createRegistry([], $this->container);
+        $registry = $this->createContainerRegistry([], $this->container);
 
         // [method, args]
         $cases = [

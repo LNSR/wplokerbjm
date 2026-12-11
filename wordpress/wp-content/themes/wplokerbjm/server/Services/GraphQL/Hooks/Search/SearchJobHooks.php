@@ -3,9 +3,12 @@
 namespace WPLokerBJM\Services\GraphQL\Hooks\Search;
 
 use DI\Attribute\Injectable;
+use GraphQL\Server\OperationParams;
 use GraphQL\Type\Definition\FieldDefinition;
 use GraphQL\Type\Definition\ResolveInfo;
 use WPGraphQL\AppContext;
+use WPLokerBJM\Core\Container\Support\WPHooks\Abstract\ModuleHookMetadata;
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\WPHooksInstanceRegistry;
 use WPLokerBJM\Transport\GraphQL\Resolvers\Job\JobsDataResolver;
 use WPLokerBJM\Core\Container\Attributes\{Action, Filter};
 use WPLokerBJM\QueryBuilders\JobQuery;
@@ -39,44 +42,87 @@ use WPLokerBJM\Transport\GraphQL\Registration\Job\JobRegistrationTypes;
  */
 final class SearchJobHooks
 {
+    private ?\wpdb $wpdb = null {
+        get => $this->wpdb ??= $GLOBALS['wpdb'];
+        set => $value instanceof \wpdb ? $value : $GLOBALS['wpdb'];
+    }
+
     /**
      * @param \wpdb|null $wpdb
      */
-    public function __construct(private ?\wpdb $wpdb = null)
+    public function __construct(?\wpdb $wpdb = null)
     {
-        $this->wpdb ??= $GLOBALS['wpdb'];
+        $this->wpdb = $wpdb;
     }
 
-    /**
-     * @see InstrumentSchema::wrap_fields
-     * @see Tracing::init
-     * Should match execution stack during @see JobsDataResolver::resolveSearchJobs
-     */
-    #[Action('graphql_before_resolve_field', 10, 4, tag: ['graphql'], deferRegister: true, executeIf: static function (ResolveInfo $info) {
-        return $info->fieldName === JobRegistrationTypes::TYPE_SEARCH_JOBS;
-    })]
-    protected function boot(
-        mixed $source,
-        array $args,
-        AppContext $context,
-        ResolveInfo $info,
-    ) {
-        \do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, [$this, __FUNCTION__]);
-        \do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_CLASS, $this);
-    }
+    #[Action('init_graphql_request', 0, once: true, deferRegister: true, tag: ['graphql'])]
+    /** @var class@anonymous::class */
+    private ?ModuleHookMetadata $filterPostsSearch = null {
+        get {
+            return $this->filterPostsSearch ??= new class(__CLASS__, __PROPERTY__, $this->wpdb, $this->filterPostsSearch) extends ModuleHookMetadata {
+                public protected(set) bool $batchQuery = false;
+                public function __construct(
+                    string $outerClass,
+                    string $identifier,
+                    private ?\wpdb &$wpdb,
+                    private ?self &$selfOuterRef
+                ) {
+                    parent::__construct($outerClass, $identifier);
+                }
 
-    /**
-     * @see JobQuery::searchJobsArgs() its query 's' filled by query 'cari'
-     * @param string        $search   The current search SQL fragment (may be empty).
-     * @param \WP_Query     $wp_query The WP_Query object being executed.
-     * @return string Modified search SQL fragment.
-     */
-    #[Filter('posts_search', 11, 2, deferRegister: true, once: true)]
-    public function filterPostsSearch(string $search, \WP_Query $wp_query): string
-    {
-        return JobQuery::buildPostsSearchSql(
-            $this->wpdb,
-            (string) ($wp_query->query_vars['s'] ?? '')
-        );
+                public function __invoke(): void
+                {
+                    \do_action(WPHooksInstanceRegistry::REGISTER_HOOKS, $this);
+                }
+
+                #[Filter('graphql_is_batch_queries_enabled', 10, 1)]
+                public function isBatchQueryEnabled(bool $enabled = false): bool
+                {
+                    return $this->batchQuery = $enabled;
+                }
+
+                /**
+                 * @see InstrumentSchema::wrap_fields
+                 * @see Tracing::init
+                 */
+                #[Action('graphql_before_resolve_field', 10, 4, executeIf: static function (ResolveInfo $info, ?self $self, WPHooksInstanceRegistry $registry): bool {
+                    if ($self === null) return false;
+                    $result = $info->fieldName === JobRegistrationTypes::TYPE_SEARCH_JOBS;
+                    if (!$self->batchQuery && !$result) {
+                        // batch query disabled and gate failed once immediately teardown module
+                        $self->selfOuterRef = null;
+                    } elseif ($self->batchQuery && $result) {
+                        // passing gate unregister hook so hook will not invoke this gate again.
+                        $registry->unregisterByCallableInLiveInstance([$self, 'bootFilterSearch']);
+                    }
+                    return $result;
+                })]
+                public function bootFilterSearch(
+                    mixed $source,
+                    array $args,
+                    AppContext $context,
+                    ResolveInfo $info,
+                ) {
+                    \do_action(WPHooksInstanceRegistry::ACTIVATE_DEFERRED_BY_CALLABLE_IN_LIVE_INSTANCE, [$this, 'executeSearchFormSearch']);
+                }
+
+                /**
+                 * Should match execution stack during @see JobsDataResolver::resolveSearchJobs
+                 * @see JobQuery::searchJobsArgs() its query 's' filled by query 'cari'
+                 * @param string        $search   The current search SQL fragment (may be empty).
+                 * @param \WP_Query     $wp_query The WP_Query object being executed.
+                 * @return string Modified search SQL fragment.
+                 */
+                #[Filter('posts_search', 11, 2, once: true)]
+                public function executeSearchFormSearch(string $search, \WP_Query $wp_query): string
+                {
+                    $this->selfOuterRef = null; // end this module lifecycle
+                    return JobQuery::buildPostsSearchSql(
+                        $this->wpdb,
+                        (string) ($wp_query->query_vars['s'] ?? '')
+                    );
+                }
+            };
+        }
     }
 }

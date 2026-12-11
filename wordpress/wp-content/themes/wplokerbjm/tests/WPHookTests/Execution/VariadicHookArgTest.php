@@ -63,7 +63,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('variadic_all', 'alpha', 'beta', 'gamma', 'delta');
@@ -94,7 +94,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('variadic_tail', 'source1', 'beta', 'gamma', 'delta', 'eps');
@@ -125,7 +125,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('named_descriptor', 'go');
@@ -153,7 +153,7 @@ final class VariadicHookArgTest extends WplokerbjmTestCase
             'executeIfParams' => $this->planProvider->buildCallablePlan($executeIf),
         ]];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         \do_action('legacy_names', 'go');

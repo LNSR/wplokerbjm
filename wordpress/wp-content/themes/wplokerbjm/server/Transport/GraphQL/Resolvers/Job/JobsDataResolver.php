@@ -5,7 +5,7 @@ namespace WPLokerBJM\Transport\GraphQL\Resolvers\Job;
 
 use WPLokerBJM\Models\Schema\PostTypes;
 use WPLokerBJM\QueryBuilders\JobQuery;
-use WPLokerBJM\Services\GraphQL\Hooks\Search\SearchJobHooksoks;
+use WPLokerBJM\Services\GraphQL\Hooks\Search\SearchJobHooks;
 use WPLokerBJM\Shared\Log\Logger;
 use WPLokerBJM\Models\Schema\Taxonomies;
 use WPLokerBJM\Shared\Cache\{Cache, CacheKey};
@@ -132,7 +132,7 @@ class JobsDataResolver
 
     /**
      * Resolve search jobs for GraphQL.
-     * @see SearchJobHooksoks::jobPostsSearchFilterImpl for hook query ['s']
+     * @see SearchJobHooks::filterPostsSearch for hook query ['s'] that come from @see JobQuery::searchJobsArgs
      * @param mixed $root The root Query object (unused)
      * @param SearchJobsArgs $args Search filters
      * @return SearchJobsResponse

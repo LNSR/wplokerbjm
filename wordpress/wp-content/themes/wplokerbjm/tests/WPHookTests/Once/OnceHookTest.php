@@ -48,7 +48,7 @@ class OnceHookTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'once_no_gate', once: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertNotNull($this->findRegisteredHook('action', 'once_no_gate'));
@@ -82,7 +82,7 @@ class OnceHookTest extends WplokerbjmTestCase
             $this->action(OnceActionService::class, 'onOnceAction', 'once_consecutive', priority: 2, once: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertCount(2, array_filter(
@@ -125,7 +125,7 @@ class OnceHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         do_action('once_gate_pass', 'hello');
@@ -148,7 +148,7 @@ class OnceHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $this->assertNotNull($this->findRegisteredHook('action', 'once_gate_fail'));
@@ -171,7 +171,7 @@ class OnceHookTest extends WplokerbjmTestCase
             $this->filter(OnceFilterService::class, 'onOnceFilter', 'once_filter', once: true),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         $first = apply_filters('once_filter', 'alpha');
@@ -199,7 +199,7 @@ class OnceHookTest extends WplokerbjmTestCase
             ),
         ];
 
-        $registry = $this->createRegistry($registrations, $this->container);
+        $registry = $this->createContainerRegistry($registrations, $this->container);
         $registry->initialize();
 
         // Deferred: not registered during initialize()...

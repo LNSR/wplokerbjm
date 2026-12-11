@@ -55,7 +55,7 @@ final class RegistryInvokerReferenceTest extends WplokerbjmTestCase
 
     public function testContainerRegistryDoesNotRetainActiveInvokers(): void
     {
-        $registry = $this->createRegistry([$this->registration()]);
+        $registry = $this->createContainerRegistry([$this->registration()]);
         $registry->initialize();
 
         $hook = $this->findRegisteredHook('action', 'invoker_ref_hook');
@@ -79,7 +79,7 @@ final class RegistryInvokerReferenceTest extends WplokerbjmTestCase
 
     public function testContainerRegistryDoesNotRetainActiveInvokersAfterRemoveAllActions(): void
     {
-        $registry = $this->createRegistry([$this->registration()]);
+        $registry = $this->createContainerRegistry([$this->registration()]);
         $registry->initialize();
         $hook = $this->findRegisteredHook('action', 'invoker_ref_hook');
         self::assertNotNull($hook);
@@ -126,7 +126,7 @@ final class RegistryInvokerReferenceTest extends WplokerbjmTestCase
 
     public function testOnceInvokerIsCollectableAfterTheQueuedSweep(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->registration(['once' => true]),
         ]);
         $registry->initialize();
@@ -154,7 +154,7 @@ final class RegistryInvokerReferenceTest extends WplokerbjmTestCase
 
     public function testDeferredInvokerIsRetainedUntilActivation(): void
     {
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             $this->registration([
                 'deferRegisterUntilHook' => 'invoker_ref_trigger',
             ]),

@@ -31,20 +31,16 @@ use WPLokerBJM\Shared\Utilities\SharedUtils;
  * registration type. The only axis that varies is the {@see InvocationTarget}
  * strategy (container/runtime × method/property).
  */
-final class HookInvoker
+class HookInvoker
 {
     use HookInvokerTrait;
 
-    public readonly HookLoggerInterface $logger;
-
-    public function __construct(
-        private readonly HookInvokerConfig $config,
-        private readonly InvocationTarget $target,
+    protected function __construct(
+        protected readonly HookInvokerConfig $config,
+        protected readonly InvocationTarget $target,
+        public readonly ?HookLoggerInterface $logger = null
     ) {
-        $this->logger = $config->logger;
         $this->label = $config->label;
-        $this->type = $config->type;
-        $this->once = $config->once;
 
         $this->removal = new HookRemovalController($config->label, $this->logger);
         $this->debugEmitter = new HookDebugEmitter(
@@ -75,10 +71,13 @@ final class HookInvoker
     public function __invoke(mixed ...$args): mixed
     {
         $startedAt = \hrtime(true);
-        $this->emitLiveDebug(LiveDebugPhase::Dispatching, registered: true);
-
         try {
             $this->dispatchDepth++;
+            $this->emitLiveDebug(LiveDebugPhase::Dispatching, registered: match ($this->config->type) {
+                'action' => \has_action($this->config->hookName, $this, $this->config->priority),
+                'filter' => \has_filter($this->config->hookName, $this, $this->config->priority),
+                default => throw new \LogicException('Unknown hook type: ' . $this->config->type),
+            });
 
             $instance = $this->target->isLifetimeScoped() ? $this->target->resolveOwner() : null;
             if ($this->target->isLifetimeScoped() && $instance === null) {
@@ -87,7 +86,7 @@ final class HookInvoker
                 return $this->filterPassthrough($args);
             }
 
-            if ($this->once) {
+            if ($this->config->once) {
                 if ($this->consumed) {
                     $this->emitLiveOutcome(LiveDebugPhase::Skipped, 'skipped', $startedAt, owner: $instance);
                     return $this->filterPassthrough($args);
@@ -122,7 +121,8 @@ final class HookInvoker
                 }
 
                 if (!$gatePassed) {
-                    $this->logger->info(__METHOD__, 'Skipping hook ' . $this->config->label . ' — executeIf gate returned false.');
+                    // 'all' hook too noisy to log
+                    SharedUtils::isDevelopment() && $this->config->hookName !== 'all' && $this->logger->info(__METHOD__, 'Skipping hook ' . $this->config->label . ' — executeIf gate returned false.');
                     $this->emitLiveOutcome(LiveDebugPhase::Skipped, 'skipped', $startedAt, error: new \RuntimeException('executeIf returned false'), owner: $instance);
                     return $this->filterPassthrough($args);
                 }
@@ -136,7 +136,8 @@ final class HookInvoker
 
             $result = $this->target->invoke($instance, $args);
 
-            SharedUtils::isDevelopment() && $this->logger->debug(
+            // 'all' hook too noisy to log
+            SharedUtils::isDevelopment() && $this->config->hookName !== 'all' && $this->logger->debug(
                 __METHOD__,
                 "Hook invoke {$this->config->label}" . ' executed successfully ' . ++$this->numberExecutions . ' times'
             );
@@ -153,11 +154,8 @@ final class HookInvoker
             $this->emitLiveOutcome(LiveDebugPhase::Failed, 'failed', $startedAt, error: $e);
             return $this->filterPassthrough($args);
         } finally {
-            try {
-                $this->consumeOnceAndClean();
-            } finally {
-                $this->dispatchDepth--;
-            }
+            $this->consumeOnceAndClean();
+            $this->dispatchDepth--;
         }
     }
 
@@ -260,6 +258,7 @@ final class HookInvoker
                 logger: $logger,
             ),
             new ContainerMethodTarget($container, $class, $method, $visibility),
+            $logger
         );
     }
 
@@ -317,6 +316,7 @@ final class HookInvoker
                 logger: $logger,
             ),
             new ContainerPropertyTarget($container, $class, $property, $visibility),
+            $logger
         );
     }
 
@@ -381,6 +381,7 @@ final class HookInvoker
                 logger: $logger,
             ),
             new RuntimeMethodTarget($instanceRef, $method, $visibility),
+            $logger
         );
     }
 
@@ -445,6 +446,7 @@ final class HookInvoker
                 logger: $logger,
             ),
             new RuntimePropertyTarget($instanceRef, $property, $visibility),
+            $logger
         );
     }
 }

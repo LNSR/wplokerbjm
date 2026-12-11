@@ -78,6 +78,7 @@ final class ContainerRegistryHandlerEntry
         public readonly array $onUnregisterDoParams,
         public readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
+        $this->self = \WeakReference::create($this);
         $this->handler = $handler;
         $this->invokerLabel = $handler->label;
         if (self::$shutdownFunctionRegistered) return;

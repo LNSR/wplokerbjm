@@ -30,9 +30,6 @@ trait HookInvokerTrait
 {
     /** @var string pathway to callback for observability purpose */
     public readonly string $label;
-    /** @var 'action'|'filter' */
-    public readonly string $type;
-    public readonly bool $once;
     /** Current hook callback execution */
     public private(set) int $numberExecutions = 0;
     /** Re-entrant dispatch depth for the current callback stack. */
@@ -183,7 +180,7 @@ trait HookInvokerTrait
     private function consumeOnceAndClean(): void
     {
         $this->removal->consumeOnce(
-            $this->once,
+            $this->config->once,
             $this,
             function (bool $removed, int $elapsedUs): void {
                 $this->emitLiveUnregistrationDebug(

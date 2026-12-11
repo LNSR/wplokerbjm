@@ -53,6 +53,8 @@ final class DeferredHookEntryHandler
     public private(set) bool $releasedFromPool = false;
     public static bool $shutdownPhase = false;
     public static bool $shutdownFunctionRegistered = false;
+    /** @var WeakReference<static>  */
+    public readonly WeakReference $self;
 
 
     /**
@@ -92,6 +94,7 @@ final class DeferredHookEntryHandler
         private ?\Closure $onEntryRemovalCallback = null,
         public readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
+        $this->self = WeakReference::create($this);
         if (self::$shutdownFunctionRegistered) return;
         register_shutdown_function(static fn() => self::$shutdownPhase = true);
         self::$shutdownFunctionRegistered = true;

@@ -28,16 +28,7 @@ final class LowonganIngestRoute
         acceptedArgs: 0,
         deferRegisterUntilHook: 'parse_request',
         registerIf: static function (WPHooksContainerRegistry $registry): bool {
-            try {
-                return WPRestJWTHooks::isActive() &&
-                    isset($_SERVER['REQUEST_URI']) && \str_contains($_SERVER['REQUEST_URI'], rest_get_url_prefix() . '/' . self::NAMESPACE);
-            } finally {
-                /**
-                 * @see Headless::setup_post_head() indiscriminately remove scheduler its trigger hook via 'remove_all_actions`.
-                 * So we immediately discard scheduler after first evaluation so @see DeferredSchedulerGuard backtrace won't be triggered on dev
-                 */
-                $registry->unregisterDeferredByCallable([__CLASS__, 'registerRoutes']);
-            }
+            return WPRestJWTHooks::isActive() && isset($_SERVER['REQUEST_URI']) && \str_contains($_SERVER['REQUEST_URI'], rest_get_url_prefix() . '/' . self::NAMESPACE);
         }
     )]
     public function registerRoutes(): void

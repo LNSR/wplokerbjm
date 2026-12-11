@@ -120,7 +120,7 @@ final class ContainerRegistryIntegrationTest extends WplokerbjmTestCase
             ->willReturnCallback(fn(string $class) => $this->createMock($class));
 
         // Create registry with registrations via constructor, then initialize
-        $registry = $this->createRegistry($registrations, $container);
+        $registry = $this->createContainerRegistry($registrations, $container);
         $registry->initialize();
 
         $registered = $this->registeredHooks();
@@ -191,7 +191,7 @@ final class ContainerRegistryIntegrationTest extends WplokerbjmTestCase
         $container->method('has')->willReturn(false);
 
         Terminal::out("\n\033[1;34m⏭️  WPHooksContainerRegistry — Skip Behavior\033[0m\n");
-        $registry = $this->createRegistry([
+        $registry = $this->createContainerRegistry([
             [
                 'class' => 'NonExistentService',
                 'method' => 'handle',
@@ -231,7 +231,7 @@ final class ContainerRegistryIntegrationTest extends WplokerbjmTestCase
 
         // Fresh registry — start from an empty hook table.
         $GLOBALS['wp_filter'] = [];
-        $registry = $this->createRegistry($registrations, $container);
+        $registry = $this->createContainerRegistry($registrations, $container);
         $registry->initialize();
 
         $totalBefore = count($this->registeredHooks());
@@ -258,7 +258,7 @@ final class ContainerRegistryIntegrationTest extends WplokerbjmTestCase
 
         // Test unregisterByClass (fresh setup)
         $GLOBALS['wp_filter'] = [];
-        $registry2 = $this->createRegistry($registrations, $container);
+        $registry2 = $this->createContainerRegistry($registrations, $container);
         $registry2->initialize();
 
         $totalBeforeClass = count($this->registeredHooks());
@@ -298,7 +298,7 @@ final class ContainerRegistryIntegrationTest extends WplokerbjmTestCase
         ));
 
         $this->assertGreaterThan(0, $expectedRemoved, 'Fixture hooks should exist to unregister');
-        $registry = $this->createRegistry($registrations, $container);
+        $registry = $this->createContainerRegistry($registrations, $container);
         $registry->initialize();
         $before = count($this->registeredHooks());
 
@@ -345,7 +345,7 @@ final class ContainerRegistryIntegrationTest extends WplokerbjmTestCase
 
         $this->assertGreaterThan(0, $expectedRemoved, 'Sub-namespace fixture hooks should exist to unregister');
 
-        $registry = $this->createRegistry($registrations, $container);
+        $registry = $this->createContainerRegistry($registrations, $container);
         $registry->initialize();
         $before = count($this->registeredHooks());
 
@@ -408,7 +408,7 @@ final class ContainerRegistryIntegrationTest extends WplokerbjmTestCase
         $container->method('get')
             ->willReturnCallback(fn(string $class) => $this->createMock($class));
 
-        $registry = $this->createRegistry($registrations, $container);
+        $registry = $this->createContainerRegistry($registrations, $container);
         $registry->initialize();
 
         // Internal trigger-hook listeners (armed by deferRegisterUntilHook) are
