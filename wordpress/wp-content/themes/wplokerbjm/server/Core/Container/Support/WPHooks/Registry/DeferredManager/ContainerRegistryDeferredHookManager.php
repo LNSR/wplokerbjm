@@ -58,60 +58,8 @@ class ContainerRegistryDeferredHookManager
         private readonly HookLoggerInterface $logger = new NullHookLogger()
     ) {
         $this->self = WeakReference::create($this);
+        $this->schedulerEntries = new \WeakMap();
     }
-
-    private ?\Closure $entryRemovalCommand = null {
-        get {
-            if ($this->entryRemovalCommand !== null) return $this->entryRemovalCommand;
-            $logger = $this->logger;
-            $selfRef = $this->self;
-            return $this->entryRemovalCommand = static function (DeferredHookEntryHandler $entry) use ($selfRef, $logger): void {
-                SharedUtils::isDevelopment() && $logger->debug(__METHOD__, 'Removing deferred entry its indexes for: ' . $entry->handler->label);
-                $self = $selfRef->get();
-                if ($self === null) return;
-                $self->entriesIndexer->removeIndexes($entry);
-                unset($self->deferredHandlers[$entry->toUniqueKey()]);
-            };
-        }
-    }
-
-    protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler
-    {
-        return $this->deferredHandlers[$key] ?? null;
-    }
-
-    protected function deferredPut(string $key, DeferredHookEntryHandler $entry, ?object $owner = null): void
-    {
-        $this->deferredHandlers[$key] = $entry;
-    }
-
-    protected function deferredRemove(string $key, ?object $owner = null): void
-    {
-        $entry = $this->deferredHandlers[$key] ?? null;
-        if ($entry !== null) {
-            $entry->releaseFromPool();
-        }
-
-        unset($this->deferredHandlers[$key]);
-    }
-
-    protected function deferredCount(?object $owner = null): int
-    {
-        return \count($this->deferredHandlers);
-    }
-
-    protected function deferredEntries(?object $owner = null): array
-    {
-        return $this->deferredHandlers;
-    }
-
-    protected function afterDeferredAdded(DeferredHookEntryHandler $entry): void
-    {
-        $entriesIndexer = $this->entriesIndexer;
-        $entriesIndexer->setIndexes($entry);
-        $entry->setOnEntryRemovalCallback($this->entryRemovalCommand);
-    }
-
     public function releaseAllBookkeeping(): void
     {
         if (empty($this->deferredHandlers)) return;
@@ -479,36 +427,6 @@ class ContainerRegistryDeferredHookManager
     }
 
     /**
-     * Schedule one-shot activation of a deferRegisterUntilHook entry when the
-     * trigger hook fires. If the trigger already fired (did_action), the entry
-     * is activated immediately.
-     *
-     * The listener is a filter callback so a trigger dispatched through
-     * `apply_filters()` keeps its value while activation runs as a side effect.
-     * The deferred entry stays attached while the gates keep failing, so a later
-     * call to method activateDeferredBy*(...) can still activate them.
-     *
-     * @param string $triggerHook WordPress hook that gates activation.
-     * @param ActivateEntry $activateEntry
-     */
-    private function scheduleDeferredActivation(string $triggerHook, string $key, \Closure $activateEntry): void
-    {
-        if (did_action($triggerHook) >= 1 || did_filter($triggerHook) >= 1) {
-            $this->activateMatchingDeferredEntries([$key], $activateEntry, DeferredActivationSource::SchedulerImmediate);
-            return;
-        }
-
-        new DeferredScheduler(
-            logger: $this->logger,
-            triggerHook: $triggerHook,
-            entry: WeakReference::create($this->deferredGet($key)),
-            activationCommand: $this->activationCommand,
-            activateEntry: $activateEntry,
-            onEntryRemoval: $this->entryRemovalCommand,
-        );
-    }
-
-    /**
      * @param string|\Closure|null $deferRegisterUntilHook Optional pre-forked trigger closure/name; falls back to the registration value.
      */
     public function deferRegistration(
@@ -544,6 +462,94 @@ class ContainerRegistryDeferredHookManager
         if ($triggerHook === null) return;
         $this->scheduleDeferredActivation($triggerHook, $entry->toUniqueKey(), $activateEntry);
     }
+
+
+    protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler
+    {
+        return $this->deferredHandlers[$key] ?? null;
+    }
+
+    protected function deferredPut(string $key, DeferredHookEntryHandler $entry, ?object $owner = null): void
+    {
+        $this->deferredHandlers[$key] = $entry;
+    }
+
+    protected function deferredRemove(string $key, ?object $owner = null): void
+    {
+        $entry = $this->deferredHandlers[$key] ?? null;
+        if ($entry !== null) {
+            $entry->releaseFromPool();
+        }
+
+        unset($this->deferredHandlers[$key]);
+    }
+
+    protected function deferredCount(?object $owner = null): int
+    {
+        return \count($this->deferredHandlers);
+    }
+
+    protected function deferredEntries(?object $owner = null): array
+    {
+        return $this->deferredHandlers;
+    }
+
+    protected function afterDeferredAdded(DeferredHookEntryHandler $entry): void
+    {
+        $entriesIndexer = $this->entriesIndexer;
+        $entriesIndexer->setIndexes($entry);
+        $entry->setOnEntryRemovalCallback($this->entryRemovalCommand);
+    }
+
+
+    private ?\Closure $entryRemovalCommand = null {
+        get {
+            if ($this->entryRemovalCommand !== null) return $this->entryRemovalCommand;
+            $logger = $this->logger;
+            $selfRef = $this->self;
+            return $this->entryRemovalCommand = static function (DeferredHookEntryHandler $entry) use ($selfRef, $logger): void {
+                SharedUtils::isDevelopment() && $logger->debug(__METHOD__, 'Removing deferred entry its indexes for: ' . $entry->handler->label);
+                $self = $selfRef->get();
+                if ($self === null) return;
+                $self->entriesIndexer->removeIndexes($entry);
+                unset($self->deferredHandlers[$entry->toUniqueKey()]);
+                $self->checkSchedulers();
+            };
+        }
+    }
+
+    /**
+     * Schedule one-shot activation of a deferRegisterUntilHook entry when the
+     * trigger hook fires. If the trigger already fired (did_action), the entry
+     * is activated immediately.
+     *
+     * The listener is a filter callback so a trigger dispatched through
+     * `apply_filters()` keeps its value while activation runs as a side effect.
+     * The deferred entry stays attached while the gates keep failing, so a later
+     * call to method activateDeferredBy*(...) can still activate them.
+     *
+     * @param string $triggerHook WordPress hook that gates activation.
+     * @param ActivateEntry $activateEntry
+     */
+    private function scheduleDeferredActivation(string $triggerHook, string $key, \Closure $activateEntry): void
+    {
+        if (did_action($triggerHook) >= 1 || did_filter($triggerHook) >= 1) {
+            $this->activateMatchingDeferredEntries([$key], $activateEntry, DeferredActivationSource::SchedulerImmediate);
+            return;
+        }
+        $entry = WeakReference::create($this->deferredGet($key));
+        $scheduler = new DeferredScheduler(
+            logger: $this->logger,
+            triggerHook: $triggerHook,
+            entry: $entry,
+            activationCommand: $this->activationCommand,
+            activateEntry: $activateEntry,
+            onEntryRemoval: $this->entryRemovalCommand,
+        );
+
+        $this->schedulerEntries[$scheduler] = $entry;
+    }
+
 
     /**
      * Re-evaluate the registerIf registration gate when activating a deferred hook.

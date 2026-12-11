@@ -38,7 +38,7 @@ class CachePurgeHandler
      * Registered only on hooks that carry post context.
      * @var class@anonymous::class
      */
-    #[Action('init', acceptedArgs: 0, once: true)]
+    #[Action('wp_loaded', acceptedArgs: 0, once: true)]
     public private(set) ?ModuleHookMetadata $invalidatePostCache {
         get {
             return $this->invalidatePostCache ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
@@ -114,38 +114,31 @@ class CachePurgeHandler
     #[Action('updated_postmeta', 10, 4)]
     #[Action('set_object_terms', 10, 6)]
     #[Action('transition_post_status', 10, 3)]
-    private ?\Closure $purgeGlobalCacheOnce = null {
-        get {
-            return $this->purgeGlobalCacheOnce ??= function (mixed ...$args) {
-                static $alreadyRun = false;
-                if ($alreadyRun) return;
-                $alreadyRun = true;
-                try {
-                    Cache::deleteMultiple([
-                        CacheKey::CAROUSEL_JOBS,
-                        CacheKey::JOB_LAST_MODIFIED,
-                        CacheKey::TAXONOMY_DEPTH_HANDLE,
-                        CacheKey::TAXONOMY_DEPTH_LOKASI,
-                        CacheKey::TAXONOMY_DEPTH_GENDER,
-                        CacheKey::TAXONOMY_DEPTH_PENDIDIKAN,
-                    ]);
+    public function purgeGlobalCacheOnce(mixed ...$args): void
+    {
+        do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, [__CLASS__, __FUNCTION__]);
+        try {
+            Cache::deleteMultiple([
+                CacheKey::CAROUSEL_JOBS,
+                CacheKey::JOB_LAST_MODIFIED,
+                CacheKey::TAXONOMY_DEPTH_HANDLE,
+                CacheKey::TAXONOMY_DEPTH_LOKASI,
+                CacheKey::TAXONOMY_DEPTH_GENDER,
+                CacheKey::TAXONOMY_DEPTH_PENDIDIKAN,
+            ]);
 
-                    $this->redisAdapter->deletePattern(array_map(
-                        static fn(string $prefix): string => $prefix . '*',
-                        CacheKey::PATTERN_PURGE_PREFIXES,
-                    ));
-                } catch (\Throwable $e) {
-                    Logger::error(__METHOD__, ' Error: ', [
-                        'message' => $e->getMessage(),
-                        'trace' => $e->getTraceAsString(),
-                        'code' => $e->getCode(),
-                        'file' => $e->getFile(),
-                        'line' => $e->getLine(),
-                    ]);
-                } finally {
-                    do_action(WPHooksContainerRegistry::UNREGISTER_BY_CALLABLE, \Closure::getCurrent());
-                }
-            };
+            $this->redisAdapter->deletePattern(array_map(
+                static fn(string $prefix): string => $prefix . '*',
+                CacheKey::PATTERN_PURGE_PREFIXES,
+            ));
+        } catch (\Throwable $e) {
+            Logger::error(__METHOD__, ' Error: ', [
+                'message' => $e->getMessage(),
+                'trace' => $e->getTraceAsString(),
+                'code' => $e->getCode(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
         }
     }
 }

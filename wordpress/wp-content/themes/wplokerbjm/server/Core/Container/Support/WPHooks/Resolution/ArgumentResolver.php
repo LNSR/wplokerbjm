@@ -115,7 +115,7 @@ final class ArgumentResolver
              * null instead of constructing a replacement service.
              */
             if (($param->isSelf ?? false) && $instanceTarget !== null) {
-                $values[] = &$instanceTarget;
+                $values[] = $instanceTarget;
                 continue;
             }
 

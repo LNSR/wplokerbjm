@@ -1259,6 +1259,19 @@ class WPHooksInstanceRegistry
                         ]);
                     }
                 } finally {
+                    // check for dead hooks
+                    if (!$self->clearingAllBookkeeping) {
+                        foreach ($self->weakRegistry as $handlers) {
+                            foreach ($handlers as $handler) {
+                                if ($handler->hasCallbackRegisteredOnWordpress()) continue;
+                                if ($handler->handler !== null && $handler->handler->isDestructed) continue;
+                                $self->logger->warning(__METHOD__, "Registration was removed unexpectedly without triggering invoker destruction(3rd party may still hold invoker strongly)", [
+                                    'invokerLabel' => $handler->invokerLabel,
+                                ]);
+                                $handler->releaseFromPool();
+                            }
+                        }
+                    }
                     if (isset($dispatchDepth[$invoker])) $dispatchDepth[$invoker]--;
                 }
             };

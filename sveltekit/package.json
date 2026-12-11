@@ -44,7 +44,7 @@
     "@typia/unplugin": "^12.1.1",
     "@urql/exchange-persisted": "^5.0.1",
     "daisyui": "^5.8.3",
-    "es-toolkit": "^1.53.2",
+    "es-toolkit": "^1.54.0",
     "eslint": "^10.16.0",
     "eslint-plugin-svelte": "^3.24.1",
     "globals": "^17.15.0",

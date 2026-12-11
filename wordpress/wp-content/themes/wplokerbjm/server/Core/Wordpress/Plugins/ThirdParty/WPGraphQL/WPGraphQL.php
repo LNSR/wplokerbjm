@@ -33,7 +33,7 @@ final class WPGraphQL implements PluginConfigInterface
     }
 
     #[Action('graphql_init', once: true)]
-    private function boot(): void
+    protected function boot(): void
     {
         do_action(WPHooksContainerRegistry::ACTIVATE_DEFERRED_BY_TAGS, ['graphql']);
 
@@ -52,7 +52,7 @@ final class WPGraphQL implements PluginConfigInterface
      * @phpstan-ignore-next-line
      * @var class@anonymous::class
      */
-    private ?ModuleHookMetadata $graphQlPluginSettings = null {
+    protected private(set) ?ModuleHookMetadata $graphQlPluginSettings = null {
         get {
             return $this->graphQlPluginSettings ??= new class(__CLASS__, __PROPERTY__) extends ModuleHookMetadata {
                 /**
@@ -64,13 +64,22 @@ final class WPGraphQL implements PluginConfigInterface
                  * @see \WPGraphQL\SmartCache\Admin\Settings::init()
                  * @param 'public_introspection_enabled'|'debug_mode_enabled' $option_name
                  */
-                #[Filter('graphql_get_setting_section_field_value', \PHP_INT_MAX, 3)]
+                #[Filter('graphql_get_setting_section_field_value', 11, 3, executeIf: static function (string $option_name, ?self $self) {
+                    return $self?->targetedOptionNames($option_name) ?? false;
+                })]
                 public function setSettings(mixed $value, mixed $default_value, string $option_name): mixed
                 {
+                    return match ($this->targetedOptionNames($option_name)) {
+                        true => SharedUtils::isDevelopment() ? 'on' : 'off',
+                        false => $value,
+                    };
+                }
+
+                private function targetedOptionNames(string $option_name): bool
+                {
                     return match ($option_name) {
-                        'public_introspection_enabled' => SharedUtils::isDevelopment() ? 'on' : 'off',
-                        'debug_mode_enabled' => SharedUtils::isDevelopment() ? 'on' : 'off',
-                        default => $value,
+                        'public_introspection_enabled', 'debug_mode_enabled' => true,
+                        default => false,
                     };
                 }
             };
@@ -85,7 +94,7 @@ final class WPGraphQL implements PluginConfigInterface
      * @phpstan-ignore-next-line
      * @var class@anonymous::class
      */
-    private ?AsInnerClass $bootGraphqlRequest {
+    protected private(set) ?AsInnerClass $bootGraphqlRequest = null {
         get {
             return $this->bootGraphqlRequest ??= new class(__CLASS__, __PROPERTY__) extends AsInnerClass {
                 #[Inject]

@@ -27,8 +27,6 @@ class InstanceRegistryDeferredHookManager
 
     /** @var \WeakMap<object, array<string, DeferredHookEntryHandler>> */
     protected \WeakMap $deferredHandlers;
-    /** @var \Closure(DeferredHookEntryHandler $entry): void */
-    private \Closure $entryRemovalCommand;
 
     public function __construct(
         private WPHookPlanProvider $provider,
@@ -36,56 +34,8 @@ class InstanceRegistryDeferredHookManager
         private readonly HookLoggerInterface $logger = new NullHookLogger(),
     ) {
         $this->deferredHandlers = new \WeakMap();
+        $this->schedulerEntries = new \WeakMap();
         $this->self = \WeakReference::create($this);
-    }
-
-    protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler
-    {
-        if ($owner === null || !isset($this->deferredHandlers[$owner])) return null;
-
-        return $this->deferredHandlers[$owner][$key] ?? null;
-    }
-
-    protected function deferredPut(string $key, DeferredHookEntryHandler $entry, ?object $owner = null): void
-    {
-        if ($owner === null) return;
-
-        $bucket = isset($this->deferredHandlers[$owner]) ? $this->deferredHandlers[$owner] : [];
-        $bucket[$key] = $entry;
-        $this->deferredHandlers[$owner] = $bucket;
-    }
-
-    protected function deferredRemove(string $key, ?object $owner = null): void
-    {
-        if ($owner === null || !isset($this->deferredHandlers[$owner])) return;
-
-        $bucket = $this->deferredHandlers[$owner];
-        $entry = $bucket[$key] ?? null;
-        if ($entry !== null) {
-            $entry->releaseFromPool();
-        }
-        unset($bucket[$key]);
-
-        if ($bucket === []) {
-            unset($this->deferredHandlers[$owner]);
-            return;
-        }
-
-        $this->deferredHandlers[$owner] = $bucket;
-    }
-
-    protected function deferredCount(?object $owner = null): int
-    {
-        if ($owner === null || !isset($this->deferredHandlers[$owner])) return 0;
-
-        return \count($this->deferredHandlers[$owner]);
-    }
-
-    protected function deferredEntries(?object $owner = null): array
-    {
-        if ($owner === null || !isset($this->deferredHandlers[$owner])) return [];
-
-        return $this->deferredHandlers[$owner];
     }
 
     /**
@@ -453,22 +403,17 @@ class InstanceRegistryDeferredHookManager
             return;
         }
 
-        $logger = $this->logger;
-        $self = $this->self;
 
-        new DeferredScheduler(
+        $weakEntry = \WeakReference::create($entry);
+        $scheduler = new DeferredScheduler(
             logger: $this->logger,
             triggerHook: $triggerHook,
-            entry: \WeakReference::create($entry),
+            entry: $weakEntry,
             activationCommand: $this->activationCommand,
             activateEntry: $activateEntry,
-            onEntryRemoval: $this->entryRemovalCommand ??= static function (DeferredHookEntryHandler $entry) use ($logger, $self): void {
-                SharedUtils::isDevelopment() && $logger->debug(DeferredScheduler::class, 'Removing deferred entry scheduler from: ' . $entry->handler->label);
-                $self = $self->get();
-                if ($self === null || $entry->instance->get() === null) return;
-                $self->deferredRemove($entry->toUniqueKey(), $entry->instance->get());
-            }
+            onEntryRemoval: $this->entryRemovalCommand
         );
+        $this->schedulerEntries[$scheduler] = $weakEntry;
     }
 
     /**
@@ -492,6 +437,72 @@ class InstanceRegistryDeferredHookManager
         }
 
         $this->deferManualUntilHook($deferRegisterUntilHook, $entry, $activateEntry);
+    }
+
+    protected function deferredGet(string $key, ?object $owner = null): ?DeferredHookEntryHandler
+    {
+        if ($owner === null || !isset($this->deferredHandlers[$owner])) return null;
+
+        return $this->deferredHandlers[$owner][$key] ?? null;
+    }
+
+    protected function deferredPut(string $key, DeferredHookEntryHandler $entry, ?object $owner = null): void
+    {
+        if ($owner === null) return;
+
+        $bucket = isset($this->deferredHandlers[$owner]) ? $this->deferredHandlers[$owner] : [];
+        $entry->setOnEntryRemovalCallback($this->entryRemovalCommand);
+        $bucket[$key] = $entry;
+        $this->deferredHandlers[$owner] = $bucket;
+    }
+
+    protected function deferredRemove(string $key, ?object $owner = null): void
+    {
+        if ($owner === null || !isset($this->deferredHandlers[$owner])) return;
+
+        $bucket = $this->deferredHandlers[$owner];
+        $entry = $bucket[$key] ?? null;
+        if ($entry !== null) {
+            $entry->releaseFromPool();
+        }
+        unset($bucket[$key]);
+
+        if ($bucket === []) {
+            unset($this->deferredHandlers[$owner]);
+            return;
+        }
+
+        $this->deferredHandlers[$owner] = $bucket;
+    }
+
+    protected function deferredCount(?object $owner = null): int
+    {
+        if ($owner === null || !isset($this->deferredHandlers[$owner])) return 0;
+
+        return \count($this->deferredHandlers[$owner]);
+    }
+
+    protected function deferredEntries(?object $owner = null): array
+    {
+        if ($owner === null || !isset($this->deferredHandlers[$owner])) return [];
+
+        return $this->deferredHandlers[$owner];
+    }
+
+    /** @var \Closure(DeferredHookEntryHandler $entry): void */
+    protected ?\Closure $entryRemovalCommand = null {
+        get {
+            if ($this->entryRemovalCommand !== null) return $this->entryRemovalCommand;
+            $logger = $this->logger;
+            $self = $this->self;
+            return $this->entryRemovalCommand = static function (DeferredHookEntryHandler $entry) use ($logger, $self): void {
+                SharedUtils::isDevelopment() && $logger->debug(DeferredScheduler::class, 'Removing deferred entry scheduler from: ' . $entry->handler->label);
+                $manager = $self->get();
+                if ($manager === null || $entry->instance->get() === null) return;
+                $manager->deferredRemove($entry->toUniqueKey(), $entry->instance->get());
+                $manager->checkSchedulers();
+            };
+        }
     }
 
     /**

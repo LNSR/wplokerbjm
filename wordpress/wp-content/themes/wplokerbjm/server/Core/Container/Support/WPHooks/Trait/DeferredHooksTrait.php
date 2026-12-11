@@ -11,7 +11,7 @@ use WPLokerBJM\Core\Container\Support\WPHooks\Debug\{
     DeferredRegistrationSnapshotDTO,
 };
 use WPLokerBJM\Core\Container\Support\WPHooks\Provider\WPHookPlanProvider;
-use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{WPHooksContainerRegistry, WPHooksInstanceRegistry};
+use WPLokerBJM\Core\Container\Support\WPHooks\Registry\{DeferredManager\Scheduler\DeferredScheduler, WPHooksContainerRegistry, WPHooksInstanceRegistry};
 use WPLokerBJM\Core\Container\Support\WPHooks\Registry\DeferredManager\Handlers\DeferredHookEntryHandler;
 
 
@@ -43,6 +43,8 @@ trait DeferredHooksTrait
 {
     /** @var \WeakReference<static> */
     private \WeakReference $self;
+    /** @var \WeakMap<DeferredScheduler, \WeakReference<DeferredHookEntryHandler>> */
+    protected \WeakMap $schedulerEntries;
 
     /**
      * Get one deferred entry. Instance managers pass their owner; container
@@ -219,7 +221,7 @@ trait DeferredHooksTrait
     }
 
     /** @var ?ActivationCommand */
-    private ?\Closure $activationCommand = null {
+    protected ?\Closure $activationCommand = null {
         get {
             if ($this->activationCommand !== null) return $this->activationCommand;
             $self = $this->self;
@@ -232,6 +234,26 @@ trait DeferredHooksTrait
                     $owner,
                 ) ?? null;
             };
+        }
+    }
+
+    protected function checkSchedulers(): void
+    {
+        foreach ($this->schedulerEntries as $scheduler => $storedEntry) {
+            $entry = $storedEntry->get();
+            if ($entry === null || $entry->releasedFromPool || $scheduler->schedulerHookActionCommand('has')) continue;
+            $owner = $entry->instance?->get() ?? null;
+            $context = [
+                'invokerLabel' => $entry->handler->label,
+                'deferredKey' => $entry->toUniqueKey(),
+                'deferredHook' => $entry->hook,
+                'priority' => $entry->priority,
+                'triggerHook' => $scheduler->triggerHook,
+                'ownerClass' => $owner !== null ? ($owner instanceof ModuleHookMetadata ? $owner->ownershipPath : $owner::class) : null,
+                'entryStillPooled' => true,
+                'schedulerPresent' => false,
+            ];
+            $this->logger->warning(__METHOD__, 'Deferred hook scheduler was removed unexpectedly by a third party without triggering DeferredSchedulerGuard::__destruct, deferred entry left dormant for manual activation.', $context);
         }
     }
 

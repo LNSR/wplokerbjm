@@ -92,8 +92,6 @@ class QueuedHooksCleaner
 
                 public function __invoke(mixed ...$args): void
                 {
-                    if (\count(self::$queuedRemovalEntry) === 0) return;
-
                     /**
                      * Prevent global re-entrancy on 'all'
                      * !Normally QueuedHooksCleaner on production should be singleton instance.
@@ -102,22 +100,32 @@ class QueuedHooksCleaner
                         if ($depth > 0) return;
                     }
 
+                    $invoker = null;
+                    if (
+                        \array_key_exists(0, $args)
+                        && $args[0] instanceof HookInvoker
+                    ) {
+                        $invoker = $args[0];
+                    }
+
+
+                    if (\count(self::$queuedRemovalEntry) === 0) {
+                        if ($invoker instanceof HookInvoker && $this->schedulerCleanerDispatched) $this->removeScheduler();
+                        return;
+                    }
+
                     try {
                         self::$dispatchDepth[$this] = (self::$dispatchDepth[$this] ?? 0) + 1;
                         $this->schedulerCleanerDispatched = $this->allHookActionCommand('has');
-                        $invoker = null;
-                        if (
-                            \array_key_exists(0, $args)
-                            && $args[0] instanceof HookInvoker
-                        ) {
-                            $invoker = $args[0];
-                        }
-
                         /**
-                         * * 'all' hook is in different active stack it's ok to indiscriminately remove invokers immediately
+                         * * 'all' hook is in different active stack it's ok to indiscriminately remove invokers immediately.
+                         * * But skip entry that currently executing on 'all' hook, defer to adjacent 'once' hook invoker removal.
                          */
                         foreach (self::$queuedRemovalEntry as $ivk => $entry) {
-                            if ($invoker instanceof HookInvoker && $ivk === $invoker) {
+                            if (
+                                $invoker instanceof HookInvoker && $ivk === $invoker ||
+                                ($entry->hook === 'all' && $entry->isCurrentlyExecuting())
+                            ) {
                                 continue;
                             }
                             $hasCallbackRegistered = $entry->hasCallbackRegisteredOnWordpress();
@@ -138,8 +146,11 @@ class QueuedHooksCleaner
                             }
                         }
                         if (\count(self::$queuedRemovalEntry) !== 0) return;
-                        // remove 'all' scheduler outside its own hook, happen on invoker adjacent priorities.
-                        if ($invoker instanceof HookInvoker) $this->removeScheduler(); 
+                        /**
+                         * remove 'all' scheduler outside its own hook dispatch, happen on next 'once' invoker removal('all' hook acceptedArgs is 0 here).
+                         * 'all' hook implementation didn't array_pop hook from $wp_current_filter when 'all' hook is self-removing, causing stale $wp_current_filter and false positive.
+                         */
+                        if ($invoker instanceof HookInvoker && $this->schedulerCleanerDispatched) $this->removeScheduler();
                     } finally {
                         self::$dispatchDepth[$this]--;
                     }

@@ -42,7 +42,7 @@ final class DeferredScheduler
      */
     public function __construct(
         private readonly HookLoggerInterface $logger,
-        private readonly string $triggerHook,
+        public readonly string $triggerHook,
         private readonly WeakReference $entry,
         private readonly \Closure $activationCommand,
         private readonly \Closure $activateEntry,
@@ -87,10 +87,10 @@ final class DeferredScheduler
             return;
         }
 
-        $weakCallback = $this->self;
+        $self = $this->self;
         $this->schedulerHookActionCommand('add');
         $this->guard = $guard = new DeferredSchedulerGuard(
-            $weakCallback,
+            $self,
             $this->logger,
             $this->entry,
             $this->triggerHook,
@@ -98,9 +98,8 @@ final class DeferredScheduler
         );
 
         $onEntryRemoval = $this->onEntryRemoval;
-        $entry->setOnEntryRemovalCallback(static function (DeferredHookEntryHandler $entry) use ($weakCallback, $onEntryRemoval): void {
-            $callback = $weakCallback->get();
-            $callback?->schedulerHookActionCommand('remove');
+        $entry->setOnEntryRemovalCallback(static function (DeferredHookEntryHandler $entry) use ($self, $onEntryRemoval): void {
+            $self->get()?->schedulerHookActionCommand('remove');
             if ($onEntryRemoval !== null) $onEntryRemoval($entry);
         });
     }
