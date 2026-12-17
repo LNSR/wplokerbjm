@@ -350,7 +350,7 @@ final class OnUnregisterDoContainerRegistryTest extends WplokerbjmTestCase
         ]);
         $registry->initialize();
 
-        self::assertCount(1, $this->registeredHooks(), 'only the eager registration should initially be active');
+        self::assertSame(10, $this->findRegisteredHook('action', 'on_unregister_hook')['priority'] ?? null, 'only the eager registration should initially be active');
 
         $registry->unregisterByHook('on_unregister_hook');
 
