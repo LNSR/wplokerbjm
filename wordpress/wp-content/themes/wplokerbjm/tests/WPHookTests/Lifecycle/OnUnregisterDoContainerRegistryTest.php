@@ -290,4 +290,45 @@ final class OnUnregisterDoContainerRegistryTest extends WplokerbjmTestCase
         );
         self::assertSame(0, $cleanups);
     }
+
+    public function testReentrantUnregisterDoesNotRunCleanupTwice(): void
+    {
+        $cleanups = 0;
+        $registry = null;
+        $registry = $this->createRegistry([
+            $this->registration([
+                'onUnregisterDo' => static function () use (&$cleanups, &$registry): void {
+                    $cleanups++;
+                    $registry?->unregisterByHook('on_unregister_hook');
+                },
+            ]),
+        ]);
+        $registry->initialize();
+
+        $registry->unregisterByHook('on_unregister_hook');
+
+        self::assertSame(1, $cleanups, 'reentrant unregister must not invoke cleanup recursively');
+        self::assertNull($this->findRegisteredHook('action', 'on_unregister_hook'));
+    }
+
+    public function testCleanupRunsAfterWordPressCallbackHasBeenRemoved(): void
+    {
+        $callbackWasStillRegistered = null;
+        $registry = $this->createRegistry([
+            $this->registration([
+                'onUnregisterDo' => function () use (&$callbackWasStillRegistered): void {
+                    $callbackWasStillRegistered = $this->findRegisteredHook('action', 'on_unregister_hook') !== null;
+                },
+            ]),
+        ]);
+        $registry->initialize();
+
+        $registry->unregisterByHook('on_unregister_hook');
+
+        self::assertFalse(
+            $callbackWasStillRegistered,
+            'cleanup should observe that the WordPress callback has already been removed'
+        );
+    }
+
 }
